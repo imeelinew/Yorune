@@ -184,38 +184,6 @@
         }
       }
     },
-    "Hide Queue" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隐藏播放队列"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隱藏播放佇列"
-          }
-        }
-      }
-    },
-    "Played" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已播放"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已播放"
-          }
-        }
-      }
-    },
     "album.year" : {
       "extractionState" : "extracted_with_value",
       "localizations" : {
@@ -389,6 +357,7 @@
       }
     },
     "Clear Queue" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -550,6 +519,7 @@
       }
     },
     "Edit" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -659,6 +629,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GitHub 儲存庫"
+          }
+        }
+      }
+    },
+    "Hide Queue" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏播放队列"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隱藏播放佇列"
           }
         }
       }
@@ -1128,6 +1114,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "播放位置"
+          }
+        }
+      }
+    },
+    "Played" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已播放"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已播放"
           }
         }
       }

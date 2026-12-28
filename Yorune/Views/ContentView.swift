@@ -31,9 +31,7 @@ private struct LibraryWindowView: View {
     let openSettings: () -> Void
 
     var body: some View {
-        // 侧边栏列是独立的叶子视图：只有它观察 PlaybackController，
-        // 播放状态变化时不会连带重建 LibraryDetailView / 专辑墙。
-        HStack(spacing: 0) {
+        PlaybackQueueInspectorHost(playback: playback) {
             LibraryDetailView(
                 library: library,
                 downloads: downloads,
@@ -41,8 +39,6 @@ private struct LibraryWindowView: View {
                 openSettings: openSettings
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            PlaybackQueueSidebarColumn(playback: playback)
         }
         .background {
             WindowLiquidGlassBackground()
@@ -51,22 +47,33 @@ private struct LibraryWindowView: View {
     }
 }
 
-/// 播放队列以贴靠窗口右缘的浮动玻璃侧边栏呈现：展开时挤压主内容而非覆盖，
-/// 可通过播放栏的队列按钮或侧边栏右上角的关闭按钮随时收起。
-/// 展开 / 收起动画由调用处的 `withAnimation(.queueSidebar)` 驱动，
-/// 以便主内容的宽度变化与侧边栏滑入处于同一事务。
-private struct PlaybackQueueSidebarColumn: View {
-    @ObservedObject var playback: PlaybackController
+/// 播放队列以贴边全高独立分栏呈现，仅监听队列显隐状态，
+/// 避免播放进度或切歌更新触发整个左侧专辑视图重建。
+private struct PlaybackQueueInspectorHost<Content: View>: View {
+    let playback: PlaybackController
+    @ViewBuilder let content: Content
+    @State private var isPresented = false
 
     var body: some View {
-        if playback.isQueuePresented {
-            PlaybackQueueSidebar(playback: playback)
-                .frame(width: 300)
-                .padding(.top, 6)
-                .padding(.trailing, 10)
-                .padding(.bottom, 10)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-        }
+        content
+            .inspector(isPresented: $isPresented) {
+                PlaybackQueueColumn(playback: playback)
+                    .inspectorColumnWidth(min: 260, ideal: 296, max: 380)
+            }
+            .onAppear {
+                isPresented = playback.isQueuePresented
+            }
+            .onReceive(playback.$isQueuePresented.removeDuplicates()) { presented in
+                guard isPresented != presented else { return }
+                withAnimation(.queueSidebar) {
+                    isPresented = presented
+                }
+            }
+            .onChange(of: isPresented) { _, newValue in
+                if newValue != playback.isQueuePresented {
+                    playback.toggleQueueInspector()
+                }
+            }
     }
 }
 
@@ -77,6 +84,7 @@ private struct LibraryDetailView: View {
     let openSettings: () -> Void
     @State private var selectedAlbum: Album?
     @State private var searchText = ""
+    @State private var searchFocusRequestID = 0
 
     var body: some View {
         ZStack {
@@ -120,9 +128,17 @@ private struct LibraryDetailView: View {
                 .ignoresSafeArea()
             }
         }
+        .background {
+            if selectedAlbum == nil {
+                Button("") {
+                    searchFocusRequestID += 1
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                .hidden()
+            }
+        }
         .navigationTitle(selectedAlbum?.title ?? String(localized: "Albums"))
         .toolbarBackgroundVisibility(.hidden, for: .automatic)
-        .searchable(text: $searchText, placement: .toolbar, prompt: Text("Search Albums"))
         .toolbar {
             if selectedAlbum != nil {
                 ToolbarItem(placement: .navigation) {
@@ -131,6 +147,29 @@ private struct LibraryDetailView: View {
                     }
                     .keyboardShortcut("[", modifiers: .command)
                 }
+            }
+
+            if selectedAlbum == nil {
+                if #available(macOS 26.0, *) {
+                    ToolbarItem(placement: .primaryAction) {
+                        AlbumSearchField(
+                            text: $searchText,
+                            focusRequestID: searchFocusRequestID
+                        )
+                        .frame(minWidth: 160, idealWidth: 220, maxWidth: 240)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .primaryAction) {
+                        AlbumSearchField(
+                            text: $searchText,
+                            focusRequestID: searchFocusRequestID
+                        )
+                        .frame(width: 220)
+                    }
+                }
+            } else if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -222,6 +261,145 @@ private struct PlaybackBarInset: View {
     }
 }
 
+private struct AlbumSearchField: View {
+    @Binding var text: String
+    let focusRequestID: Int
+    @State private var localFocusRequestID = 0
+
+    var body: some View {
+        let field = HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .onTapGesture {
+                    localFocusRequestID += 1
+                }
+
+            NativeToolbarTextField(
+                text: $text,
+                placeholder: String(localized: "Search Albums"),
+                focusRequestID: focusRequestID + localFocusRequestID
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: 18)
+
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                    localFocusRequestID += 1
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Clear"))
+            }
+        }
+        .padding(.horizontal, 11)
+        .frame(height: 30)
+
+        if #available(macOS 26.0, *) {
+            field
+                .glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            field
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        }
+    }
+}
+
+private struct NativeToolbarTextField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let focusRequestID: Int
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    func makeNSView(context: Context) -> ToolbarTextField {
+        let field = ToolbarTextField()
+        field.placeholderString = placeholder
+        field.stringValue = text
+        field.font = .systemFont(ofSize: 13)
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.isScrollable = true
+        field.cell?.sendsActionOnEndEditing = false
+        field.delegate = context.coordinator
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        context.coordinator.lastFocusRequestID = focusRequestID
+        return field
+    }
+
+    func updateNSView(_ nsView: ToolbarTextField, context: Context) {
+        context.coordinator.text = $text
+        if nsView.placeholderString != placeholder {
+            nsView.placeholderString = placeholder
+        }
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+        if context.coordinator.lastFocusRequestID != focusRequestID {
+            context.coordinator.lastFocusRequestID = focusRequestID
+            nsView.window?.makeFirstResponder(nsView)
+        }
+    }
+
+    final class ToolbarTextField: NSTextField {
+        private var didSuppressInitialFocus = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard !didSuppressInitialFocus, window != nil else { return }
+            didSuppressInitialFocus = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window = self.window else { return }
+                if let editor = self.currentEditor(), window.firstResponder === editor {
+                    window.makeFirstResponder(nil)
+                }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var text: Binding<String>
+        var lastFocusRequestID = 0
+
+        init(text: Binding<String>) {
+            self.text = text
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            if text.wrappedValue != field.stringValue {
+                text.wrappedValue = field.stringValue
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                guard let field = control as? NSTextField else { return false }
+                if !field.stringValue.isEmpty {
+                    field.stringValue = ""
+                    text.wrappedValue = ""
+                } else {
+                    field.window?.makeFirstResponder(nil)
+                }
+                return true
+            }
+            return false
+        }
+    }
+}
+
 private struct PlaybackKeyboardShortcutMonitor: NSViewRepresentable {
     let performPlayPause: () -> Void
 
@@ -300,138 +478,187 @@ private struct PlaybackKeyboardShortcutMonitor: NSViewRepresentable {
     }
 }
 
-private struct PlaybackQueueSidebar: View {
+private struct PlaybackQueueColumn: View {
     @ObservedObject var playback: PlaybackController
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHistoryExpanded = false
 
-    private let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-
     var body: some View {
-        // 不再叠加外部大半径阴影：玻璃自带层次，且阴影会让侧边栏在专辑墙
-        // 滚动时每帧都参与离屏合成。
-        surface
-    }
-
-    @ViewBuilder
-    private var surface: some View {
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(.regular, in: shape)
-        } else {
-            content
-                .background(.regularMaterial, in: shape)
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-        }
-    }
-
-    private var content: some View {
         VStack(spacing: 0) {
-            header
+            hairline
 
             if playback.queue.isEmpty {
                 emptyState
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if let song = playback.currentSong {
-                            sectionTitle("Now Playing")
-                            NowPlayingQueueCard(song: song, isPlaying: playback.isPlaying)
-                                .padding(.bottom, 14)
-                        }
-
-                        if !upcoming.isEmpty {
-                            sectionTitle("Up Next", trailing: Text("\(upcoming.count) songs"))
-                            ForEach(upcoming) { song in
-                                row(song)
-                            }
-                        }
-
-                        if !history.isEmpty {
-                            historyToggle
-                                .padding(.top, upcoming.isEmpty ? 0 : 14)
-                            if isHistoryExpanded {
-                                ForEach(history) { song in
-                                    row(song)
-                                        .opacity(0.6)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 12)
-                }
-                .scrollIndicators(.never)
+                queueList
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipShape(shape)
-    }
-
-    private var header: some View {
-        HStack(alignment: .center) {
-            Text("Queue")
-                .font(.system(size: 17, weight: .bold))
-
-            Spacer()
-
-            Button {
-                withAnimation(.queueSidebar) {
-                    playback.toggleQueueInspector()
-                }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-                    .background(Color.primary.opacity(0.07), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help(Text("Hide Queue"))
-            .accessibilityLabel(Text("Hide Queue"))
+        .background {
+            columnSurface
+                .ignoresSafeArea()
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 16)
-        .padding(.bottom, 10)
+        .toolbar {
+            if playback.isQueuePresented {
+                if #available(macOS 26.0, *) {
+                    ToolbarItem(placement: .automatic) {
+                        Text("Queue")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.leading, 4)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+
+                    ToolbarSpacer(.flexible)
+
+                    ToolbarItem(placement: .automatic) {
+                        QueueCloseButton {
+                            withAnimation(.queueSidebar) {
+                                playback.toggleQueueInspector()
+                            }
+                        }
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .automatic) {
+                        Text("Queue")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    ToolbarItem(placement: .automatic) {
+                        QueueCloseButton {
+                            withAnimation(.queueSidebar) {
+                                playback.toggleQueueInspector()
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    private func sectionTitle(_ title: LocalizedStringKey, trailing: Text? = nil) -> some View {
+    private var columnSurface: some View {
+        Color.primary.opacity(colorScheme == .dark ? 0.03 : 0.02)
+    }
+
+    private var hairline: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
+            .frame(height: 0.5)
+    }
+
+    private var queueList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if let song = playback.currentSong {
+                    sectionHeader("Now Playing")
+                        .padding(.top, 12)
+
+                    QueueSongRow(
+                        song: song,
+                        isCurrent: true,
+                        isPlaying: playback.isPlaying,
+                        play: { playback.togglePlayback() },
+                        remove: nil
+                    )
+
+                    if !upcoming.isEmpty || !history.isEmpty {
+                        sectionDivider
+                    }
+                }
+
+                if !upcoming.isEmpty {
+                    sectionHeader("Up Next", trailing: Text("\(upcoming.count) songs"))
+                        .padding(.top, playback.currentSong == nil ? 12 : 4)
+
+                    ForEach(Array(upcoming.enumerated()), id: \.element.id) { index, song in
+                        row(song)
+
+                        if index < upcoming.count - 1 {
+                            rowDivider
+                        }
+                    }
+                }
+
+                if !history.isEmpty {
+                    if !upcoming.isEmpty {
+                        sectionDivider
+                    }
+
+                    historyToggle
+                        .padding(.top, playback.currentSong == nil && upcoming.isEmpty ? 12 : 4)
+
+                    if isHistoryExpanded {
+                        ForEach(Array(history.enumerated()), id: \.element.id) { index, song in
+                            row(song)
+                                .opacity(0.55)
+
+                            if index < history.count - 1 {
+                                rowDivider
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.bottom, 16)
+        }
+        .scrollIndicators(.automatic)
+    }
+
+    private func sectionHeader(_ title: LocalizedStringKey, trailing: Text? = nil) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
-                .textCase(.uppercase)
             Spacer()
             if let trailing {
                 trailing
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
+                    .monospacedDigit()
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 4)
+    }
+
+    private var sectionDivider: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
+            .frame(height: 0.5)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.055))
+            .frame(height: 0.5)
+            .padding(.leading, 62)
+            .padding(.trailing, 16)
     }
 
     private var historyToggle: some View {
         Button {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
                 isHistoryExpanded.toggle()
             }
         } label: {
             HStack(spacing: 4) {
                 Text("Played")
-                    .font(.system(size: 11, weight: .semibold))
-                    .textCase(.uppercase)
+                    .font(.system(size: 11, weight: .medium))
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 9, weight: .semibold))
                     .rotationEffect(.degrees(isHistoryExpanded ? 90 : 0))
                 Spacer()
                 Text("\(history.count) songs")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
+                    .monospacedDigit()
             }
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -440,9 +667,11 @@ private struct PlaybackQueueSidebar: View {
     private func row(_ song: Song) -> some View {
         QueueSongRow(
             song: song,
+            isCurrent: false,
+            isPlaying: false,
             play: { playback.playQueuedSong(song) },
             remove: {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
                     playback.removeFromQueue(song)
                 }
             }
@@ -450,15 +679,15 @@ private struct PlaybackQueueSidebar: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             Image(systemName: "music.note.list")
-                .font(.system(size: 30, weight: .light))
+                .font(.system(size: 26, weight: .light))
                 .foregroundStyle(.tertiary)
             Text("No Queue")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
             Text("Play songs from an album to build your queue")
-                .font(.system(size: 12))
+                .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
         }
@@ -482,82 +711,84 @@ private struct PlaybackQueueSidebar: View {
     }
 }
 
-private struct NowPlayingQueueCard: View {
-    let song: Song
-    let isPlaying: Bool
+private struct QueueCloseButton: View {
+    let action: () -> Void
+    @State private var isHovering = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            AlbumArtworkView(url: song.artworkURL, cornerRadius: 8)
-                .frame(width: 56, height: 56)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(song.title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(2)
-                Text(song.artist)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if !song.albumTitle.isEmpty {
-                    Text(song.albumTitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            // 静态指示：循环符号动画会让玻璃区域持续重绘，拖慢旁边专辑墙的滚动。
-            Image(systemName: isPlaying ? "speaker.wave.2.fill" : "speaker.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(isPlaying ? AnyShapeStyle(YoruneStyle.accent) : AnyShapeStyle(.tertiary))
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(isHovering ? .primary : .secondary)
+                .frame(width: 22, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(isHovering ? 0.08 : 0))
+                )
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
-        )
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help(Text("Hide Queue"))
+        .accessibilityLabel(Text("Hide Queue"))
     }
 }
 
 private struct QueueSongRow: View {
     let song: Song
+    let isCurrent: Bool
+    let isPlaying: Bool
     let play: () -> Void
-    let remove: () -> Void
+    let remove: (() -> Void)?
 
     var body: some View {
-        HStack(spacing: 10) {
-            AlbumArtworkView(url: song.artworkURL, cornerRadius: 5)
-                .frame(width: 36, height: 36)
+        Button(action: play) {
+            HStack(spacing: 10) {
+                AlbumArtworkView(url: song.artworkURL, cornerRadius: 5)
+                    .frame(width: 36, height: 36)
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(song.title)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                Text(song.artist)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.title)
+                        .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
+                        .foregroundStyle(isCurrent ? YoruneStyle.accent : Color.primary)
+                        .lineLimit(1)
+                    Text(song.artist)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                if isCurrent {
+                    Image(systemName: isPlaying ? "speaker.wave.2.fill" : "speaker.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(
+                            isPlaying ? AnyShapeStyle(YoruneStyle.accent) : AnyShapeStyle(.tertiary)
+                        )
+                        .accessibilityLabel(isPlaying ? "Now Playing" : "Paused")
+                } else {
+                    Text(formatDuration(song.duration))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
             }
-
-            Spacer(minLength: 4)
-
-            Text(formatDuration(song.duration))
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: play)
+        .buttonStyle(QueueRowButtonStyle())
         .contextMenu {
-            Button("Play Now", systemImage: "play.fill", action: play)
-            Divider()
-            Button(role: .destructive, action: remove) {
-                Label("Remove from Queue", systemImage: "minus.circle")
+            if isCurrent {
+                Button(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill", action: play)
+            } else {
+                Button("Play Now", systemImage: "play.fill", action: play)
+                if let remove {
+                    Divider()
+                    Button(role: .destructive, action: remove) {
+                        Label("Remove from Queue", systemImage: "minus.circle")
+                    }
+                }
             }
         }
     }
@@ -565,6 +796,22 @@ private struct QueueSongRow: View {
     private func formatDuration(_ seconds: Double) -> String {
         let totalSeconds = max(0, Int(seconds.rounded(.down)))
         return "\(totalSeconds / 60):\(String(format: "%02d", totalSeconds % 60))"
+    }
+}
+
+private struct QueueRowButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                Rectangle()
+                    .fill(
+                        configuration.isPressed
+                            ? Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08)
+                            : Color.clear
+                    )
+            }
     }
 }
 
