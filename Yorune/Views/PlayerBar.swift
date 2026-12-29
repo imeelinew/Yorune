@@ -110,7 +110,8 @@ struct PlayerBar: View {
             Button(action: { openNowPlaying?() }) {
                 HStack(spacing: 10) {
                     AlbumArtworkView(
-                        url: playback.currentSong?.artworkURL,
+                        reference: playback.currentSong?.artworkReference,
+                        tier: .thumbnail,
                         cornerRadius: 5
                     )
                     .frame(width: 36, height: 36)
@@ -186,7 +187,8 @@ struct PlayerBar: View {
     private func songInfoContent(isCompact: Bool) -> some View {
         HStack(spacing: 10) {
             AlbumArtworkView(
-                url: playback.currentSong?.artworkURL,
+                reference: playback.currentSong?.artworkReference,
+                tier: .thumbnail,
                 cornerRadius: 5
             )
             .frame(width: 36, height: 36)
@@ -299,7 +301,10 @@ struct PlayerBar: View {
 
     private func rightUtilitySection(isCompact: Bool) -> some View {
         HStack(spacing: 6) {
-            PlayerVolumeControl(playback: playback)
+            PlayerVolumeControl(
+                volumeState: playback.volumeState,
+                setVolume: playback.setVolume
+            )
                 .frame(width: isCompact ? 92 : 106)
 
             AirPlayRoutePicker()
@@ -685,7 +690,8 @@ private struct PlayerBarIconButtonStyle: ButtonStyle {
 }
 
 private struct PlayerVolumeControl: View {
-    @ObservedObject var playback: PlaybackController
+    @ObservedObject var volumeState: PlaybackVolume
+    let setVolume: (Double) -> Void
 
     var body: some View {
         HStack(spacing: 6) {
@@ -702,8 +708,8 @@ private struct PlayerVolumeControl: View {
 #else
             MacVolumeSlider(
                 volume: Binding(
-                    get: { playback.volume },
-                    set: playback.setVolume
+                    get: { volumeState.value },
+                    set: setVolume
                 )
             )
             .accessibilityLabel("Volume")
@@ -718,7 +724,7 @@ private struct PlayerVolumeControl: View {
 #if os(iOS)
         "speaker.wave.3.fill"
 #else
-        switch playback.volume {
+        switch volumeState.value {
         case 0:
             "speaker.slash.fill"
         case ..<0.34:

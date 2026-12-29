@@ -1,38 +1,111 @@
-import OSLog
 import SwiftUI
 
 struct IOSSettingsView: View {
     @ObservedObject var settings: AppSettings
-    @ObservedObject var configurationStore: ServerConfigurationStore
-    @ObservedObject var library: AlbumLibraryStore
-    @ObservedObject var playback: PlaybackController
+    @StateObject private var viewModel: ServerConnectionViewModel
 
-    @State private var serverURL = ""
-    @State private var username = ""
-    @State private var password = ""
-    @State private var isConnecting = false
-    @State private var connectionResult: IOSConnectionResult?
-
-    private let logger = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "Yorune",
-        category: "ServerConnection"
-    )
+    init(
+        settings: AppSettings,
+        configurationStore: ServerConfigurationStore,
+        library: AlbumLibraryStore,
+        downloads: DownloadStore,
+        playback: PlaybackController
+    ) {
+        self.settings = settings
+        _viewModel = StateObject(
+            wrappedValue: ServerConnectionViewModel(
+                configurationStore: configurationStore,
+                library: library,
+                downloads: downloads,
+                playback: playback
+            )
+        )
+    }
 
     var body: some View {
         Form {
             Section("Server") {
-                TextField("Server URL", text: $serverURL)
+                TextField("Server URL", text: $viewModel.serverURL)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("Username", text: $username)
+                TextField("Fallback URL (Optional)", text: $viewModel.fallbackURL)
+                    .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                SecureField("Password", text: $password)
-                Button("Save and Connect") {
-                    connect()
+                TextField("Username", text: $viewModel.username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("Password", text: $viewModel.password)
+
+                Button {
+                    viewModel.testConnection()
+                } label: {
+                    HStack {
+                        Text("Test Connection")
+                        Spacer()
+                        if viewModel.isTesting {
+                            ProgressView()
+                        }
+                    }
                 }
-                .disabled(isConnecting || !hasInput)
+                .disabled(viewModel.isBusy || !viewModel.hasInput)
+
+                Button {
+                    viewModel.saveAndConnect()
+                } label: {
+                    HStack {
+                        Text("Save and Connect")
+                        Spacer()
+                        if viewModel.isConnecting {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(viewModel.isBusy || !viewModel.hasInput)
+
+                if let probeSummary = viewModel.probeSummary {
+                    Text(probeSummary)
+                        .font(.footnote)
+                        .foregroundStyle(viewModel.probeIsError ? .red : .secondary)
+                }
+            }
+
+            Section("Streaming & Downloads") {
+                Picker("Wi-Fi Quality", selection: $settings.wifiStreamQuality) {
+                    ForEach(StreamQuality.allCases) { quality in
+                        Text(quality.title).tag(quality)
+                    }
+                }
+                Picker("Cellular Quality", selection: $settings.cellularStreamQuality) {
+                    ForEach(StreamQuality.allCases) { quality in
+                        Text(quality.title).tag(quality)
+                    }
+                }
+                Toggle("Download Over Cellular", isOn: $settings.downloadOverCellular)
+            }
+
+            Section("Storage") {
+                if let usage = viewModel.storageUsage {
+                    LabeledContent(
+                        "Downloads",
+                        value: ServerConnectionViewModel.formattedBytes(usage.downloadsBytes)
+                    )
+                    LabeledContent(
+                        "Stream Cache",
+                        value: ServerConnectionViewModel.formattedBytes(usage.streamCacheBytes)
+                    )
+                    LabeledContent(
+                        "Artwork Cache",
+                        value: ServerConnectionViewModel.formattedBytes(usage.artworkCacheBytes)
+                    )
+                }
+                Button("Clear Stream Cache") {
+                    viewModel.clearStreamCache()
+                }
+                Button("Clear Artwork Cache") {
+                    viewModel.clearArtworkCache()
+                }
             }
 
             Section("Language") {
@@ -56,94 +129,31 @@ struct IOSSettingsView: View {
             }
         }
         .navigationTitle("Settings")
-        .onAppear(perform: loadConfiguration)
-        .alert(item: $connectionResult) { result in
-            Alert(
-                title: Text(result.title),
-                message: result.message.map { Text(verbatim: $0) },
-                dismissButton: .default(Text("OK"))
-            )
+        .onAppear {
+            viewModel.loadConfiguration()
+            viewModel.refreshStorageUsage()
         }
-    }
-
-    private var hasInput: Bool {
-        !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !password.isEmpty
+        .onDisappear {
+            viewModel.cancelActiveTask()
+        }
+        .alert(
+            viewModel.alert?.title ?? "",
+            isPresented: Binding(
+                get: { viewModel.alert != nil },
+                set: { if !$0 { viewModel.alert = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                viewModel.alert = nil
+            }
+        } message: {
+            if let message = viewModel.alert?.message, !message.isEmpty {
+                Text(verbatim: message)
+            }
+        }
     }
 
     private var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-    }
-
-    private func loadConfiguration() {
-        guard let configuration = configurationStore.configuration else { return }
-        serverURL = configuration.serverURL
-        username = configuration.username
-        password = configuration.password
-    }
-
-    private func connect() {
-        let configuration = ServerConfiguration(
-            serverURL: serverURL,
-            username: username,
-            password: password
-        )
-        let previousConfiguration = configurationStore.configuration
-
-        isConnecting = true
-        Task {
-            defer { isConnecting = false }
-            do {
-                try await library.connect(using: configuration)
-                if let configuration = configuration.normalized,
-                   previousConfiguration?.serverURL != configuration.serverURL
-                    || previousConfiguration?.username != configuration.username {
-                    playback.stopAndClearQueue()
-                }
-                connectionResult = .connected
-            } catch {
-                let result = IOSConnectionResult.failure(error)
-                logger.error(
-                    "Connection failed: \(result.message ?? "Unknown error", privacy: .public)"
-                )
-                connectionResult = result
-            }
-        }
-    }
-}
-
-private struct IOSConnectionResult: Identifiable {
-    enum Kind {
-        case connected
-        case failure
-    }
-
-    let id = UUID()
-    let kind: Kind
-    let message: String?
-
-    static let connected = IOSConnectionResult(kind: .connected, message: nil)
-
-    static func failure(_ error: Error) -> IOSConnectionResult {
-        let localizedError = error as? LocalizedError
-        let description = localizedError?.errorDescription ?? error.localizedDescription
-        let message = [description, localizedError?.recoverySuggestion]
-            .compactMap { value in
-                guard let value, !value.isEmpty else { return nil }
-                return value
-            }
-            .joined(separator: "\n\n")
-        return IOSConnectionResult(
-            kind: .failure,
-            message: message.isEmpty ? String(localized: "Unknown connection error.") : message
-        )
-    }
-
-    var title: LocalizedStringKey {
-        switch kind {
-        case .connected: "Connected"
-        case .failure: "Connection Failed"
-        }
     }
 }

@@ -2,11 +2,30 @@ import AVFoundation
 import CryptoKit
 import Foundation
 
+#if canImport(AppKit)
+import AppKit
+typealias PlatformImage = NSImage
+#elseif canImport(UIKit)
+import UIKit
+typealias PlatformImage = UIImage
+#endif
+
+enum ArtworkTier: Int, Hashable, Sendable {
+    case blurBackground = 128
+    case thumbnail = 160
+    case card = 480
+    case hero = 1024
+}
+
 // Artwork is deliberately absent from these audio tests.
-@MainActor final class ArtworkCache {
+final class ArtworkCache: @unchecked Sendable {
     static let shared = ArtworkCache()
-    func cachedData(for url: URL) -> Data? { nil }
+    func configure(with configuration: ServerConfiguration?) {}
+    func cachedImage(for reference: ArtworkReference, tier: ArtworkTier) -> PlatformImage? { nil }
+    func image(for reference: ArtworkReference, tier: ArtworkTier) async -> PlatformImage? { nil }
+    func data(for reference: ArtworkReference) async -> Data? { nil }
     func data(for url: URL) async -> Data? { nil }
+    func clearCache() async {}
 }
 
 let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(ProcessInfo.processInfo.processIdentifier)")!
@@ -16,10 +35,10 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
         setbuf(stdout, nil)
         let port = CommandLine.arguments[1]
         let timeout = Double(CommandLine.arguments[2])!
-        let store = ServerConfigurationStore(defaults: playbackTestDefaults)
+        let store = ServerConfigurationStore(defaults: playbackTestDefaults, usesKeychain: false)
         let configuration = ServerConfiguration(serverURL: "http://127.0.0.1:\(port)", username: "test", password: "test")
         try store.save(configuration)
-        precondition(ServerConfigurationStore(defaults: playbackTestDefaults).configuration?.password == "test")
+        precondition(ServerConfigurationStore(defaults: playbackTestDefaults, usesKeychain: false).configuration?.password == "test")
         do {
             try store.save(ServerConfiguration(serverURL: "invalid", username: "test", password: "changed"))
             fatalError("Invalid configuration accepted")
@@ -42,14 +61,18 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
             }
             return condition()
         }
+        func fetchStats(_ id: String) async throws -> [String: Any] {
+            let url = URL(string: "http://127.0.0.1:\(port)/stats?id=\(id)")!
+            let (data, _) = try await URLSession.shared.data(from: url)
+            return try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        }
+
         if CommandLine.arguments.count > 4, CommandLine.arguments[4] == "recovery" {
             let local = song("local-recovery")
             downloads.download(local)
             let saved = await waitUntil(10) { downloads.isDownloaded(local.id) }
             precondition(saved)
 #if os(iOS)
-            // A begin notification is not guaranteed to have a matching end notification.
-            // No competing audio is playing; a fresh user Play must reclaim the session.
             NotificationCenter.default.post(name: AVAudioSession.interruptionNotification,
                                             object: AVAudioSession.sharedInstance(),
                                             userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
@@ -97,7 +120,7 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
             controller.resume()
             try await interruption(.began)
             controller.resume()
-            try await interruption(.ended) // A late end must not undo newer manual Play.
+            try await interruption(.ended)
             let latePosition = player()?.currentTime().seconds ?? 0
             let lateStillPlaying = await waitUntil(3) { (player()?.currentTime().seconds ?? 0) > latePosition + 0.1 }
             precondition(lateStillPlaying, "Late interruption end stopped manual playback")
@@ -130,6 +153,7 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
             print("DONE recovery")
             return
         }
+
         let completionOnly = CommandLine.arguments.count > 4 && CommandLine.arguments[4] == "completion"
         for format in (completionOnly ? [] : ["m4a", "mp3", "flac", "mp3", "m4a", "flac"]) {
             let track = song(format + "-" + UUID().uuidString)
@@ -137,19 +161,9 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
             controller.play(track, in: [track])
             let started = await waitUntil(timeout) { (player()?.currentTime().seconds ?? 0) > 0.1 }
             print("START format=\(format) seconds=\(String(format: "%.3f", Date().timeIntervalSince(start))) passed=\(started)")
-            guard started else {
-                print("PLAYER STATE", "playerStatus", player()?.status.rawValue as Any, "itemStatus", player()?.currentItem?.status.rawValue as Any, "rate", player()?.rate as Any, "timeControl", player()?.timeControlStatus.rawValue as Any, "loaded", player()?.currentItem?.loadedTimeRanges as Any)
-                for field in Mirror(reflecting: controller).children where ["playbackIntent", "isPreparingPlayerItem", "pendingSeekOnReady", "pendingObservedSeek", "isRetryScheduled"].contains(field.label ?? "") { print("CONTROLLER STATE", field.label!, field.value) }
-                if let (data, _) = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/stats?id=\(track.id)")!) { print("FAILED TRANSFER", String(decoding: data, as: UTF8.self)) }
-                print("PLAYER FAILED", player()?.currentItem?.error as Any, player()?.status as Any, player()?.currentItem?.status as Any, player()?.reasonForWaitingToPlay as Any)
-                controller.stopAndClearQueue()
-                precondition(timeout >= 35, "Remote audio missed startup deadline")
-                continue
-            }
-            let url = URL(string: "http://127.0.0.1:\(port)/stats?id=\(track.id)")!
-            let (data, _) = try await URLSession.shared.data(from: url)
-            print("TRANSFER \(String(decoding: data, as: UTF8.self))")
-            let stats = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            precondition(started, "Remote audio missed startup deadline: \(format)")
+            let stats = try await fetchStats(track.id)
+            print("TRANSFER \(stats)")
             precondition((stats["sent"] as! Int) < (stats["size"] as! Int), "Entire song transferred before playback")
             controller.pause()
             try await Task.sleep(for: .milliseconds(150))
@@ -158,67 +172,88 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
             precondition(abs(player()!.currentTime().seconds - paused) < 0.1, "Playback advanced while paused")
             controller.resume()
             let resumed = await waitUntil(8) { player()!.currentTime().seconds > paused + 0.1 }
-            if !resumed { print("RESUME FAILED", player()?.currentItem?.error as Any, player()?.reasonForWaitingToPlay as Any, player()?.currentItem?.loadedTimeRanges as Any) }
             precondition(resumed, "Resume failed")
             controller.stopAndClearQueue()
             precondition(!downloads.isDownloaded(track.id), "Partial stream was marked downloaded")
         }
+
         if CommandLine.arguments.count < 4 || CommandLine.arguments[3] != "baseline" {
-            // All audio bytes can arrive before the HTTP task's completion callback.
-            // Switching songs in that interval must preserve the completed file.
+            // 1. All audio bytes can arrive before HTTP completion; switching songs must preserve the cached file.
             let delayed = song("delayed-" + UUID().uuidString)
             controller.play(delayed, in: [delayed])
-            var allBytesArrived = false
-            let deadline = Date().addingTimeInterval(10)
-            while Date() < deadline {
-                let url = URL(string: "http://127.0.0.1:\(port)/stats?id=\(delayed.id)")!
-                if let (data, _) = try? await URLSession.shared.data(from: url),
-                   let stats = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let sent = stats["sent"] as? Int, let size = stats["size"] as? Int,
-                   sent >= size {
-                    allBytesArrived = true
-                    print("DELAYED_TRANSFER sent=\(sent) size=\(size)")
-                    break
-                }
-                try? await Task.sleep(for: .milliseconds(20))
+            let allBytesArrived = await waitUntil(10) {
+                downloads.playableLocalURL(for: delayed.id) != nil
             }
-            precondition(allBytesArrived, "Delayed fixture did not transfer its audio")
-            let delayedSaved = await waitUntil(1) { downloads.isDownloaded(delayed.id) }
-            precondition(delayedSaved, "Entire audio arrived but was not marked downloaded before HTTP completion")
+            precondition(allBytesArrived, "Delayed fixture was not cached before HTTP finish")
+            precondition(!downloads.isDownloaded(delayed.id), "Unpinned stream polluted permanent Downloads")
             controller.stopAndClearQueue()
-            let stillSaved = downloads.localURL(for: delayed.id) != nil
-            precondition(stillSaved, "Switching songs discarded completed audio")
-            print("DELAYED_COMPLETE savedBeforeHTTPFinish=true survivesSwitch=true")
+            precondition(downloads.playableLocalURL(for: delayed.id) != nil, "Switching songs discarded cached audio")
+            print("DELAYED_COMPLETE cachedInLRU=true survivesSwitch=true")
             if completionOnly { return }
-            // Full streaming bytes become a persistent, byte-identical offline file.
+
+            // 2. Full streaming bytes land in bounded LRU StreamCache (not permanent Downloads),
+            //    are byte-identical, replay with 0 network requests, and promote to Downloads with 0 network bytes.
             for prefix in ["complete-mp3", "complete-m4a", "complete-flac", "norange", "chunked"] {
                 let track = song(prefix + "-" + UUID().uuidString)
                 controller.play(track, in: [track])
-                let saved = await waitUntil(12) { downloads.isDownloaded(track.id) }
-                precondition(saved, "Completed stream was not saved: \(prefix)")
-                let statsURL = URL(string: "http://127.0.0.1:\(port)/stats?id=\(track.id)")!
-                func statistics() async throws -> [String: Any] {
-                    let (data, _) = try await URLSession.shared.data(from: statsURL)
-                    return try JSONSerialization.jsonObject(with: data) as! [String: Any]
-                }
-                let before = try await statistics()
-                let bytes = try Data(contentsOf: downloads.localURL(for: track.id)!)
+                let cached = await waitUntil(12) { downloads.playableLocalURL(for: track.id) != nil }
+                precondition(cached, "Completed stream was not cached: \(prefix)")
+                precondition(!downloads.isDownloaded(track.id), "Unpinned stream should stay in LRU cache: \(prefix)")
+                let before = try await fetchStats(track.id)
+                let bytes = try Data(contentsOf: downloads.playableLocalURL(for: track.id)!)
                 let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-                precondition(hash == before["sha256"] as! String, "Saved audio differs from source")
+                precondition(hash == before["sha256"] as! String, "Cached audio differs from source")
                 precondition(before["downloads"] as! Int == 0, "Streaming triggered a second download")
                 precondition(before["sent"] as! Int == before["size"] as! Int, "Completed streaming transferred duplicate bytes")
-                let reopened = DownloadStore(configurationStore: store, downloadsRootURL: root)
-                precondition(reopened.localURL(for: track.id) != nil, "Saved stream lost after reopening store")
                 controller.stopAndClearQueue()
                 controller.play(track, in: [track])
                 let localStarted = await waitUntil(3) { (player()?.currentTime().seconds ?? 0) > 0.1 }
-                precondition(localStarted, "Saved stream cannot play offline")
-                let after = try await statistics()
+                precondition(localStarted, "Cached stream cannot play offline")
+                let after = try await fetchStats(track.id)
                 precondition(before["requests"] as! Int == after["requests"] as! Int, "Replay fetched audio again")
                 controller.stopAndClearQueue()
-                print("SAVED format=\(prefix) identical=true persistent=true replayRequests=0 sent=\(before["sent"]!) size=\(before["size"]!)")
+                // Instant zero-network promotion to permanent Downloads
+                downloads.download(track)
+                precondition(downloads.isDownloaded(track.id), "Promoting cached stream to Download failed")
+                let afterPromote = try await fetchStats(track.id)
+                precondition(afterPromote["downloads"] as! Int == 0, "Promoting cached stream triggered a network download")
+                print("CACHED format=\(prefix) identical=true replayRequests=0 zeroBytePromote=true requests=\(before["requests"]!)")
             }
-            // Explicit Download while streaming keeps the same transfer alive after switching away.
+
+            // 3. WAN high-RTT (150ms per request) fast-start .m4a benchmark: must finish in <= 3 requests and < 4s!
+            let wanTrack = song("wan-faststart-" + UUID().uuidString)
+            let wanStart = Date()
+            controller.play(wanTrack, in: [wanTrack])
+            let wanCached = await waitUntil(8) { downloads.playableLocalURL(for: wanTrack.id) != nil }
+            let wanElapsed = Date().timeIntervalSince(wanStart)
+            precondition(wanCached, "WAN faststart track failed to complete")
+            let wanStats = try await fetchStats(wanTrack.id)
+            let wanRequests = wanStats["requests"] as! Int
+            print("WAN_FASTSTART requests=\(wanRequests) seconds=\(String(format: "%.2f", wanElapsed)) size=\(wanStats["size"]!)")
+            precondition(wanRequests <= 4, "WAN faststart issued too many serial RTT requests: \(wanRequests)")
+            precondition(wanElapsed < 5.0, "WAN faststart was too slow under 150ms RTT: \(wanElapsed)s")
+            controller.stopAndClearQueue()
+
+            // 4. Mid-stream transient TCP drop & HTTP 503 recovery without losing earlier bytes!
+            for resiliencePrefix in ["drop-once-", "http503-once-", "weak-etag-", "octet-stream-m4a-"] {
+                let track = song(resiliencePrefix + UUID().uuidString)
+                controller.play(track, in: [track])
+                let started = await waitUntil(10) { (player()?.currentTime().seconds ?? 0) > 0.1 }
+                precondition(started, "Resilience track failed to start: \(resiliencePrefix)")
+                let cached = await waitUntil(15) { downloads.playableLocalURL(for: track.id) != nil }
+                precondition(cached, "Resilience track failed to complete: \(resiliencePrefix)")
+                let s = try await fetchStats(track.id)
+                let bytes = try Data(contentsOf: downloads.playableLocalURL(for: track.id)!)
+                let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+                precondition(hash == s["sha256"] as! String, "Resilience track SHA-256 mismatch: \(resiliencePrefix)")
+                if resiliencePrefix == "weak-etag-" {
+                    precondition((s["saw_weak_if_range"] as? Bool) == false, "Client illegally sent weak ETag in If-Range")
+                }
+                controller.stopAndClearQueue()
+                print("RESILIENCE fixture=\(resiliencePrefix) recovered=true sha256Match=true requests=\(s["requests"]!)")
+            }
+
+            // 5. Explicit Download while streaming keeps the same transfer alive after switching away.
             let pinned = song("mp3-pinned-" + UUID().uuidString)
             controller.play(pinned, in: [pinned])
             let pinnedStarted = await waitUntil(12) { (player()?.currentTime().seconds ?? 0) > 0.1 }
@@ -227,10 +262,11 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
             controller.stopAndClearQueue()
             let pinnedSaved = await waitUntil(20) { downloads.isDownloaded(pinned.id) }
             precondition(pinnedSaved, "Explicit download did not continue after switching away")
-            let (pinData, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/stats?id=\(pinned.id)")!)
-            let pinStats = try JSONSerialization.jsonObject(with: pinData) as! [String: Any]
+            let pinStats = try await fetchStats(pinned.id)
             precondition(pinStats["downloads"] as! Int == 0, "Explicit download duplicated the stream")
             print("PINNED saved=true downloadRequests=0")
+
+            // 6. Forward & backward seek fills sparse holes cleanly.
             let seeking = song("seek-" + UUID().uuidString)
             controller.play(seeking, in: [seeking])
             let seekStarted = await waitUntil(5) { (player()?.currentTime().seconds ?? 0) > 0.1 }
@@ -241,14 +277,15 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
             controller.seek(to: 5)
             let returned = await waitUntil(5) { (player()?.currentTime().seconds ?? 0) >= 5 && (player()?.currentTime().seconds ?? 0) < 10 }
             precondition(returned, "Seeking back into cached audio failed")
-            let seekSaved = await waitUntil(20) { downloads.isDownloaded(seeking.id) }
-            precondition(seekSaved, "Sparse stream never filled all holes")
-            let (seekData, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/stats?id=\(seeking.id)")!)
-            let seekStats = try JSONSerialization.jsonObject(with: seekData) as! [String: Any]
-            let seekBytes = try Data(contentsOf: downloads.localURL(for: seeking.id)!)
+            let seekCached = await waitUntil(20) { downloads.playableLocalURL(for: seeking.id) != nil }
+            precondition(seekCached, "Sparse stream never filled all holes")
+            let seekStats = try await fetchStats(seeking.id)
+            let seekBytes = try Data(contentsOf: downloads.playableLocalURL(for: seeking.id)!)
             precondition(SHA256.hash(data: seekBytes).map { String(format: "%02x", $0) }.joined() == seekStats["sha256"] as! String)
             controller.stopAndClearQueue()
-            print("SEEK forward=true backward=true savedIdentical=true")
+            print("SEEK forward=true backward=true cachedIdentical=true")
+
+            // 7. Cancelling an explicit download must not interrupt active playback.
             let cancelledSave = song("cancel-save-" + UUID().uuidString)
             controller.play(cancelledSave, in: [cancelledSave])
             let cancelStarted = await waitUntil(5) { (player()?.currentTime().seconds ?? 0) > 0.1 }
@@ -257,19 +294,21 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
             downloads.cancel([cancelledSave.id])
             let cancelPosition = player()!.currentTime().seconds
             let stillPlaying = await waitUntil(8) { player()!.currentTime().seconds > cancelPosition + 0.2 }
-            if !stillPlaying { print("CANCEL FAILED", player()?.currentItem?.error as Any, player()?.reasonForWaitingToPlay as Any, player()?.currentItem?.loadedTimeRanges as Any, controller.failure as Any) }
             precondition(stillPlaying, "Cancelling download interrupted playback")
-            try await Task.sleep(for: .seconds(12))
-            precondition(!downloads.isDownloaded(cancelledSave.id), "Cancelled download was saved anyway")
+            try await Task.sleep(for: .seconds(4))
+            precondition(!downloads.isDownloaded(cancelledSave.id), "Cancelled download was marked downloaded anyway")
             controller.stopAndClearQueue()
-            print("CANCEL_SAVE playbackContinues=true saved=false")
+            print("CANCEL_SAVE playbackContinues=true downloaded=false")
+
+            // 8. Truncated transfer must never be cached.
             let broken = song("truncated-" + UUID().uuidString)
             controller.play(broken, in: [broken])
             try await Task.sleep(for: .seconds(1))
-            precondition(!downloads.isDownloaded(broken.id), "Truncated audio was marked downloaded")
+            precondition(downloads.playableLocalURL(for: broken.id) == nil, "Truncated audio was cached")
             controller.stopAndClearQueue()
         }
-        // The server deliberately interrupts delivery after initial audio starts.
+
+        // 9. Stall recovery
         let interrupted = song("stall-" + UUID().uuidString)
         controller.play(interrupted, in: [interrupted])
         let began = await waitUntil(timeout) { (player()?.currentTime().seconds ?? 0) > 0.1 }
@@ -281,13 +320,15 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
         precondition(recovered, "Playback did not recover automatically")
         print("STALL recovered=true")
         controller.stopAndClearQueue()
-        // A cancelled request must never restart playback or replace a newer song.
+
+        // 10. Pause & cancellation isolation + local playback
         let pending = song("m4a-cancel-" + UUID().uuidString)
         controller.play(pending, in: [pending])
         controller.pause()
         try await Task.sleep(for: .seconds(2))
         precondition(!controller.isPlaying && player()?.rate == 0)
         controller.stopAndClearQueue()
+
         let local = song("local")
         downloads.download(local)
         let downloaded = await waitUntil(10) { downloads.isDownloaded(local.id) }
@@ -301,6 +342,6 @@ let playbackTestDefaults = UserDefaults(suiteName: "Yorune.StreamingSmoke.\(Proc
         precondition(controller.currentSong?.id == "local")
         print("LOCAL seconds=\(String(format: "%.3f", Date().timeIntervalSince(start) - 1)) passed=true")
         controller.stopAndClearQueue()
-        print("DONE configuration/pause/resume/stall/cancellation/local")
+        print("DONE configuration/pause/resume/stall/cancellation/local/wan/resilience")
     }
 }

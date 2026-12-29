@@ -1,114 +1,122 @@
 import SwiftUI
 
 struct ServerSettingsView: View {
-    @ObservedObject var configurationStore: ServerConfigurationStore
-    @ObservedObject var library: AlbumLibraryStore
-    @ObservedObject var playback: PlaybackController
+    @StateObject private var viewModel: ServerConnectionViewModel
 
-    @State private var serverURL = ""
-    @State private var username = ""
-    @State private var password = ""
-    @State private var isConnecting = false
-    @State private var result: ConnectionResult?
+    init(
+        configurationStore: ServerConfigurationStore,
+        library: AlbumLibraryStore,
+        downloads: DownloadStore,
+        playback: PlaybackController
+    ) {
+        _viewModel = StateObject(
+            wrappedValue: ServerConnectionViewModel(
+                configurationStore: configurationStore,
+                library: library,
+                downloads: downloads,
+                playback: playback
+            )
+        )
+    }
 
     var body: some View {
         PreferencesForm {
             PreferencesRow(label: "Server URL") {
-                TextField("Server URL", text: $serverURL)
+                TextField("https://music.example.com", text: $viewModel.serverURL)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 280)
+            }
+
+            PreferencesRow(label: "Fallback URL") {
+                TextField("Optional (LAN / Tailscale)", text: $viewModel.fallbackURL)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 280)
             }
 
             PreferencesRow(label: "Username") {
-                TextField("Username", text: $username)
+                TextField("Username", text: $viewModel.username)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 280)
             }
 
             PreferencesRow(label: "Password") {
-                SecureField("Password", text: $password)
+                SecureField("Password", text: $viewModel.password)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 280)
             }
 
             PreferencesRow(label: "") {
-                Button("Save and Connect") {
-                    connect()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Button("Test Connection") {
+                            viewModel.testConnection()
+                        }
+                        .disabled(viewModel.isBusy || !viewModel.hasInput)
+
+                        Button("Save and Connect") {
+                            viewModel.saveAndConnect()
+                        }
+                        .disabled(viewModel.isBusy || !viewModel.hasInput)
+
+                        if viewModel.isBusy {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+
+                    if let probeSummary = viewModel.probeSummary {
+                        Text(probeSummary)
+                            .font(.caption)
+                            .foregroundStyle(viewModel.probeIsError ? Color.red : Color.secondary)
+                            .lineLimit(2)
+                            .frame(width: 280, alignment: .leading)
+                    }
                 }
-                .disabled(isConnecting || !hasInput)
+            }
+
+            PreferencesDivider()
+
+            PreferencesRow(label: "Storage", alignment: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let usage = viewModel.storageUsage {
+                        Text(
+                            "Downloads: \(ServerConnectionViewModel.formattedBytes(usage.downloadsBytes)) · Cache: \(ServerConnectionViewModel.formattedBytes(usage.streamCacheBytes + usage.artworkCacheBytes))"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 8) {
+                        Button("Clear Stream Cache") {
+                            viewModel.clearStreamCache()
+                        }
+                        Button("Clear Artwork Cache") {
+                            viewModel.clearArtworkCache()
+                        }
+                    }
+                }
             }
         }
-        .onAppear(perform: loadConfiguration)
-        .alert(item: $result) { result in
-            Alert(
-                title: Text(result.title),
-                message: result.message.map { Text(verbatim: $0) },
-                dismissButton: .default(Text("OK"))
+        .onAppear {
+            viewModel.loadConfiguration()
+            viewModel.refreshStorageUsage()
+        }
+        .onDisappear {
+            viewModel.cancelActiveTask()
+        }
+        .alert(
+            viewModel.alert?.title ?? "",
+            isPresented: Binding(
+                get: { viewModel.alert != nil },
+                set: { if !$0 { viewModel.alert = nil } }
             )
-        }
-    }
-
-    private var hasInput: Bool {
-        !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !password.isEmpty
-    }
-
-    private func loadConfiguration() {
-        guard let configuration = configurationStore.configuration else { return }
-        serverURL = configuration.serverURL
-        username = configuration.username
-        password = configuration.password
-    }
-
-    private func connect() {
-        let configuration = ServerConfiguration(
-            serverURL: serverURL,
-            username: username,
-            password: password
-        )
-        let previousConfiguration = configurationStore.configuration
-
-        isConnecting = true
-        Task {
-            defer { isConnecting = false }
-
-            do {
-                try await library.connect(using: configuration)
-                if let configuration = configuration.normalized,
-                   (
-                       previousConfiguration?.serverURL != configuration.serverURL
-                           || previousConfiguration?.username != configuration.username
-                   ) {
-                    playback.stopAndClearQueue()
-                }
-                result = .success
-            } catch {
-                result = .failure(error)
+        ) {
+            Button("OK", role: .cancel) {
+                viewModel.alert = nil
+            }
+        } message: {
+            if let message = viewModel.alert?.message, !message.isEmpty {
+                Text(verbatim: message)
             }
         }
-    }
-}
-
-private struct ConnectionResult: Identifiable {
-    let id = UUID()
-    let title: LocalizedStringKey
-    let message: String?
-
-    static let success = ConnectionResult(title: "Connected", message: nil)
-
-    static func failure(_ error: Error) -> ConnectionResult {
-        let localizedError = error as? LocalizedError
-        let description = localizedError?.errorDescription ?? error.localizedDescription
-        let message = [description, localizedError?.recoverySuggestion]
-            .compactMap { value in
-                guard let value, !value.isEmpty else { return nil }
-                return value
-            }
-            .joined(separator: "\n\n")
-        return ConnectionResult(
-            title: "Connection Failed",
-            message: message.isEmpty ? String(localized: "Unknown connection error.") : message
-        )
     }
 }

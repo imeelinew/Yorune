@@ -36,6 +36,9 @@
 		10000000000000000000001D /* YoruneStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001E /* YoruneStyle.swift */; };
 		10000000000000000000001E /* PlayerBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001F /* PlayerBar.swift */; };
 		10000000000000000000003A /* StreamingAudioCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000003A /* StreamingAudioCache.swift */; };
+		10000000000000000000003B /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000003B /* NetworkMonitor.swift */; };
+		10000000000000000000003C /* StoragePaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000003C /* StoragePaths.swift */; };
+		10000000000000000000003D /* ServerConnectionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000003D /* ServerConnectionViewModel.swift */; };
 		110000000000000000000001 /* YoruneiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 210000000000000000000001 /* YoruneiOSApp.swift */; };
 		110000000000000000000002 /* IOSContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 210000000000000000000002 /* IOSContentView.swift */; };
 		110000000000000000000003 /* IOSSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 210000000000000000000003 /* IOSSettingsView.swift */; };
@@ -57,6 +60,9 @@
 		110000000000000000000021 /* IOSAlbumDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 210000000000000000000008 /* IOSAlbumDetailView.swift */; };
 		110000000000000000000022 /* IOSNowPlayingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 210000000000000000000009 /* IOSNowPlayingView.swift */; };
 		11000000000000000000003A /* StreamingAudioCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000003A /* StreamingAudioCache.swift */; };
+		11000000000000000000003B /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000003B /* NetworkMonitor.swift */; };
+		11000000000000000000003C /* StoragePaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000003C /* StoragePaths.swift */; };
+		11000000000000000000003D /* ServerConnectionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000003D /* ServerConnectionViewModel.swift */; };
 		D00000000000000000000001 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = C00000000000000000000002 /* Sparkle */; };
 /* End PBXBuildFile section */
 
@@ -101,6 +107,10 @@
 		20000000000000000000001E /* YoruneStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YoruneStyle.swift; sourceTree = "<group>"; };
 		20000000000000000000001F /* PlayerBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerBar.swift; sourceTree = "<group>"; };
 		20000000000000000000003A /* StreamingAudioCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingAudioCache.swift; sourceTree = "<group>"; };
+		20000000000000000000003B /* NetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMonitor.swift; sourceTree = "<group>"; };
+		20000000000000000000003C /* StoragePaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoragePaths.swift; sourceTree = "<group>"; };
+		20000000000000000000003D /* ServerConnectionViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerConnectionViewModel.swift; sourceTree = "<group>"; };
+		20000000000000000000003E /* Yorune.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Yorune.entitlements; sourceTree = "<group>"; };
 		210000000000000000000001 /* YoruneiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YoruneiOSApp.swift; sourceTree = "<group>"; };
 		210000000000000000000002 /* IOSContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSContentView.swift; sourceTree = "<group>"; };
 		210000000000000000000003 /* IOSSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSSettingsView.swift; sourceTree = "<group>"; };
@@ -212,6 +222,7 @@
 			children = (
 				200000000000000000000017 /* AppSettings.swift */,
 				20000000000000000000000A /* ServerConfigurationStore.swift */,
+				20000000000000000000003D /* ServerConnectionViewModel.swift */,
 				20000000000000000000000B /* AlbumLibraryStore.swift */,
 			);
 			path = Stores;
@@ -224,6 +235,8 @@
 				20000000000000000000001D /* UpdateService.swift */,
 				20000000000000000000000D /* NavidromeClient.swift */,
 				20000000000000000000003A /* StreamingAudioCache.swift */,
+				20000000000000000000003B /* NetworkMonitor.swift */,
+				20000000000000000000003C /* StoragePaths.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -246,6 +259,7 @@
 			isa = PBXGroup;
 			children = (
 				200000000000000000000012 /* Info.plist */,
+				20000000000000000000003E /* Yorune.entitlements */,
 			);
 			path = Support;
 			sourceTree = "<group>";
@@ -429,6 +443,9 @@
 				10000000000000000000000A /* AlbumLibraryStore.swift in Sources */,
 				10000000000000000000000C /* NavidromeClient.swift in Sources */,
 				10000000000000000000003A /* StreamingAudioCache.swift in Sources */,
+				10000000000000000000003B /* NetworkMonitor.swift in Sources */,
+				10000000000000000000003C /* StoragePaths.swift in Sources */,
+				10000000000000000000003D /* ServerConnectionViewModel.swift in Sources */,
 				10000000000000000000000D /* AlbumArtworkView.swift in Sources */,
 				10000000000000000000000E /* SettingsComponents.swift in Sources */,
 				10000000000000000000000F /* ServerSettingsView.swift in Sources */,
@@ -467,6 +484,9 @@
 				11000000000000000000000B /* AlbumLibraryStore.swift in Sources */,
 				11000000000000000000000D /* NavidromeClient.swift in Sources */,
 				11000000000000000000003A /* StreamingAudioCache.swift in Sources */,
+				11000000000000000000003B /* NetworkMonitor.swift in Sources */,
+				11000000000000000000003C /* StoragePaths.swift in Sources */,
+				11000000000000000000003D /* ServerConnectionViewModel.swift in Sources */,
 				11000000000000000000000E /* AppModel.swift in Sources */,
 				11000000000000000000000F /* AlbumArtworkView.swift in Sources */,
 				110000000000000000000012 /* PlayerBar.swift in Sources */,
@@ -544,7 +564,7 @@
 				DEVELOPMENT_TEAM = 5Q5QT76MJU;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_INCOMING_NETWORK_CONNECTIONS = YES;
+				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
 				ENABLE_RESOURCE_ACCESS_BLUETOOTH = NO;
@@ -582,7 +602,7 @@
 				DEVELOPMENT_TEAM = 5Q5QT76MJU;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_INCOMING_NETWORK_CONNECTIONS = YES;
+				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
 				ENABLE_RESOURCE_ACCESS_BLUETOOTH = NO;

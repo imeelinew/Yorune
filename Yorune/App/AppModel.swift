@@ -47,6 +47,11 @@ struct RestoredPlaybackState: Equatable {
     let elapsedTime: Double
 }
 
+struct PendingScrobble: Codable, Equatable {
+    let songID: String
+    let timestamp: Date
+}
+
 enum PlaybackURLResolver {
     static func resolve(
         localURL: URL?,
@@ -54,6 +59,20 @@ enum PlaybackURLResolver {
     ) async throws -> URL {
         if let localURL { return localURL }
         return try await remoteURL()
+    }
+}
+
+@MainActor
+final class PlaybackProgress: ObservableObject {
+    @Published fileprivate(set) var elapsedTime = 0.0
+}
+
+@MainActor
+final class PlaybackVolume: ObservableObject {
+    @Published fileprivate(set) var value: Double
+
+    init(value: Double) {
+        self.value = value
     }
 }
 
@@ -69,37 +88,71 @@ final class AppModel: ObservableObject {
 #endif
 
     private var cancellables = Set<AnyCancellable>()
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
 #if os(macOS)
     private lazy var settingsWindowController = YoruneSettingsWindowController(
         settings: settings,
         configurationStore: configurationStore,
         library: library,
+        downloads: downloads,
         playback: playback,
         updateService: updateService
     )
 #endif
 
     init() {
+        StoragePaths.performStartupMaintenance()
+
         let settings = AppSettings()
         let configurationStore = ServerConfigurationStore()
-        let downloads = DownloadStore(configurationStore: configurationStore)
+        ArtworkCache.shared.configure(with: configurationStore.configuration)
+
+        let library = AlbumLibraryStore(configurationStore: configurationStore)
+        let downloads = DownloadStore(configurationStore: configurationStore, settings: settings)
+        let playback = PlaybackController(
+            configurationStore: configurationStore,
+            downloads: downloads,
+            settings: settings
+        )
+
+        downloads.songReconciler = { [weak library] staleSong in
+            await library?.reconcileStaleSong(staleSong)
+        }
+        playback.songReconciler = { [weak library] staleSong in
+            await library?.reconcileStaleSong(staleSong)
+        }
+
         self.settings = settings
         self.configurationStore = configurationStore
-        self.library = AlbumLibraryStore(configurationStore: configurationStore)
+        self.library = library
         self.downloads = downloads
-        self.playback = PlaybackController(
-            configurationStore: configurationStore,
-            downloads: downloads
-        )
+        self.playback = playback
 #if os(macOS)
-        self.updateService = UpdateService()
-        self.updateService.start()
+        let updateService = UpdateService()
+        updateService.onWillRelaunch = { [weak playback] in
+            playback?.persistPlaybackStateNow()
+        }
+        self.updateService = updateService
+        updateService.start()
 #endif
+
+        configurationStore.$configuration
+            .sink { config in
+                ArtworkCache.shared.configure(with: config)
+            }
+            .store(in: &cancellables)
 
         settings.objectWillChange
             .sink { [weak self] in
                 self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        settings.$streamCacheLimitMB
+            .dropFirst()
+            .sink { [weak downloads] _ in
+                downloads?.streamCache.evictIfNeeded()
             }
             .store(in: &cancellables)
 
@@ -118,13 +171,23 @@ final class AppModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // The root iOS alert reads this nested store through AppModel.
+        // Root alerts read these nested stores through AppModel.
         playback.$failure
             .dropFirst()
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
+        downloads.$failure
+            .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+
+        registerAppLifecycleObservers()
         settings.appearance.apply()
+    }
+
+    deinit {
+        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
     }
 
     func showSettings() {
@@ -132,11 +195,64 @@ final class AppModel: ObservableObject {
         settingsWindowController.show()
 #endif
     }
-}
 
-@MainActor
-final class PlaybackProgress: ObservableObject {
-    @Published fileprivate(set) var elapsedTime = 0.0
+    func handleBackgroundTransition() {
+        library.pausePrefetch()
+        playback.persistPlaybackStateNow()
+    }
+
+    private func registerAppLifecycleObservers() {
+#if os(macOS)
+        let resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.playback.persistPlaybackStateNow()
+            }
+        }
+        let activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.library.reload()
+            }
+        }
+        lifecycleObservers = [resignObserver, activeObserver]
+#elseif os(iOS)
+        let resignObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.playback.persistPlaybackStateNow()
+            }
+        }
+        let bgObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleBackgroundTransition()
+            }
+        }
+        let terminateObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.playback.persistPlaybackStateNow()
+            }
+        }
+        lifecycleObservers = [resignObserver, bgObserver, terminateObserver]
+#endif
+    }
 }
 
 @MainActor
@@ -147,19 +263,34 @@ final class PlaybackController: ObservableObject {
         case one
     }
 
-    enum PlaybackFailure: String, Identifiable {
-        case unableToPlay
+    struct PlaybackFailure: Identifiable, Equatable {
+        let id = UUID()
+        let message: String?
 
-        var id: String { rawValue }
+        static let unableToPlay = PlaybackFailure(message: nil)
+
+        static func from(_ error: Error?) -> PlaybackFailure {
+            guard let error else { return .unableToPlay }
+            let localized = error as? LocalizedError
+            let combined = [localized?.errorDescription ?? error.localizedDescription, localized?.recoverySuggestion]
+                .compactMap { value in
+                    guard let value, !value.isEmpty else { return nil }
+                    return value
+                }
+                .joined(separator: "\n\n")
+            return PlaybackFailure(message: combined.isEmpty ? nil : combined)
+        }
     }
 
     @Published private(set) var currentSong: Song?
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
-    /// 播放进度单独发布：每 0.5 秒更新一次，若放在本对象上会让所有观察
-    /// PlaybackController 的页面（专辑详情、网格、侧边栏等）整体重绘，导致滚动卡顿。
-    /// 只有真正显示进度的视图才应观察 `progress`。
+    /// 播放进度单独发布：每 0.5 秒更新一次，避免整个视图树重绘。
     let progress = PlaybackProgress()
+    /// 音量单独发布：避免拖动音量滑杆时重绘网格、详情页与队列栏。
+    let volumeState: PlaybackVolume
+    var volume: Double { volumeState.value }
+
     private(set) var elapsedTime: Double {
         get { progress.elapsedTime }
         set {
@@ -168,7 +299,6 @@ final class PlaybackController: ObservableObject {
         }
     }
     @Published private(set) var duration = 0.0
-    @Published private(set) var volume: Double
     @Published private(set) var isShuffling: Bool
     @Published private(set) var repeatMode: RepeatMode
     @Published private(set) var queue: [Song] = []
@@ -177,8 +307,12 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var recentAlbumPlays: [String: Date] = [:]
     @Published var failure: PlaybackFailure?
 
+    /// Optional callback wired by `AppModel` to reconcile stale song IDs on Subsonic `error=70`.
+    var songReconciler: (@MainActor (Song) async -> Song?)?
+
     private let configurationStore: ServerConfigurationStore
     private let downloads: DownloadStore
+    private let settings: AppSettings?
     private var player: AVPlayer?
     private var streamingCache: StreamingAudioCache?
     private var currentIndex: Int?
@@ -187,20 +321,26 @@ final class PlaybackController: ObservableObject {
     private var artworkTask: Task<Void, Never>?
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
+    private var stallObserver: NSObjectProtocol?
+    private var accessLogObserver: NSObjectProtocol?
+    private var errorLogObserver: NSObjectProtocol?
     private var timeObserver: Any?
     private var playerStateCancellable: AnyCancellable?
     private var itemStateCancellable: AnyCancellable?
+    private var networkCancellable: AnyCancellable?
     private var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
     private var nowPlayingArtwork: MPMediaItemArtwork?
 #if os(iOS)
     private var audioSessionObservers: [NSObjectProtocol] = []
     private var wasPlayingBeforeInterruption = false
     private var isAudioSessionInterrupted = false
+    private var transitionBackgroundTaskID = UIBackgroundTaskIdentifier.invalid
 #endif
     private var lastNowPlayingSecond = -1
-    private var lastPersistedPlaybackSecond = -1
     private var retryAttempt = 0
     private var isRetryScheduled = false
+    private var waitingForNetworkRecovery = false
+    private var reconciledCurrentSongID: String?
     private var pendingSeekOnReady = 0.0
     private var seekRequestID = 0
     private var pendingObservedSeek: (target: Double, requestID: Int)?
@@ -210,7 +350,14 @@ final class PlaybackController: ObservableObject {
     private var isPreparingPlayerItem = false
     private var playbackRequestedAt: ContinuousClock.Instant?
     private var playbackStartPosition = 0.0
+    private var currentSongScrobbleSubmitted = false
+    private var currentSongAccumulatedSeconds = 0.0
+    private var lastTimeSampleSeconds: Double?
+    private var pendingScrobbles: [PendingScrobble] = []
     private let isMutedForUITesting = ProcessInfo.processInfo.environment["YORUNE_UI_TEST_MUTED"] == "1"
+
+    private static let maxPlaybackRetries = 3
+    private static let retryBackoffSeconds: [Double] = [1.0, 2.0, 4.0]
 
     private enum DefaultsKey {
         static let volume = "playback.volume"
@@ -218,6 +365,7 @@ final class PlaybackController: ObservableObject {
         static let repeatMode = "playback.repeatMode"
         static let state = "playback.state"
         static let recentAlbumPlays = "playback.recentAlbumPlays"
+        static let pendingScrobbles = "playback.pendingScrobbles"
     }
 
     /// macOS 直接使用应用内音量；iOS 交给系统音量控制，播放器保持满增益。
@@ -226,7 +374,7 @@ final class PlaybackController: ObservableObject {
 #if os(iOS)
         return 1
 #else
-        return Float(volume)
+        return Float(volumeState.value)
 #endif
     }
 
@@ -264,26 +412,31 @@ final class PlaybackController: ObservableObject {
 
     init(
         configurationStore: ServerConfigurationStore,
-        downloads: DownloadStore
+        downloads: DownloadStore,
+        settings: AppSettings? = nil
     ) {
         self.configurationStore = configurationStore
         self.downloads = downloads
+        self.settings = settings
         let defaults = UserDefaults.standard
         let savedVolume = defaults.object(forKey: DefaultsKey.volume) as? Double ?? 1
-        self.volume = savedVolume.isFinite ? min(max(savedVolume, 0), 1) : 1
+        let clampedVolume = savedVolume.isFinite ? min(max(savedVolume, 0), 1) : 1
+        self.volumeState = PlaybackVolume(value: clampedVolume)
         self.isShuffling = defaults.bool(forKey: DefaultsKey.shuffle)
         self.repeatMode = RepeatMode(
             rawValue: defaults.integer(forKey: DefaultsKey.repeatMode)
         ) ?? .off
         restorePlaybackState(from: defaults)
         restoreRecentAlbumPlays(from: defaults)
+        restorePendingScrobbles(from: defaults)
 #if os(iOS)
         configureAudioSession()
 #endif
         configureRemoteCommands()
         updateRemoteCommandModes()
         updateRemoteCommandAvailability()
-        if let currentSong, downloads.localURL(for: currentSong.id) != nil {
+        observeNetworkRecovery()
+        if let currentSong, downloads.playableLocalURL(for: currentSong.id) != nil {
             loadCurrentSong(resumeAt: elapsedTime, shouldPlay: false)
         }
     }
@@ -296,18 +449,19 @@ final class PlaybackController: ObservableObject {
         if let timeObserver {
             player?.removeTimeObserver(timeObserver)
         }
-        if let endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-        }
-        if let failureObserver {
-            NotificationCenter.default.removeObserver(failureObserver)
-        }
+        [endObserver, failureObserver, stallObserver, accessLogObserver, errorLogObserver]
+            .compactMap { $0 }
+            .forEach(NotificationCenter.default.removeObserver)
         for (command, target) in remoteCommandTargets {
             command.removeTarget(target)
         }
 #if os(iOS)
         audioSessionObservers.forEach(NotificationCenter.default.removeObserver)
 #endif
+    }
+
+    func persistPlaybackStateNow() {
+        persistPlaybackState()
     }
 
     func play(_ song: Song, in songs: [Song]) {
@@ -319,6 +473,7 @@ final class PlaybackController: ObservableObject {
         retryTask?.cancel()
         retryTask = nil
         isRetryScheduled = false
+        waitingForNetworkRecovery = false
         if isShuffling {
             queue = [song] + songs.filter { $0.id != song.id }.shuffled()
             currentIndex = queue.startIndex
@@ -327,6 +482,7 @@ final class PlaybackController: ObservableObject {
             currentIndex = index
         }
         retryAttempt = 0
+        reconciledCurrentSongID = nil
         loadCurrentSong(resumeAt: 0)
         updateRemoteCommandAvailability()
     }
@@ -341,25 +497,19 @@ final class PlaybackController: ObservableObject {
 
     func resume() {
 #if os(iOS)
-        // A user Play is a new activation request, even if the system never sent
-        // the end of an earlier interruption. Successful activation clears that gate.
         guard activateAudioSession() else {
             handleAudioActivationFailure()
             return
         }
 #endif
         playbackIntent = true
+        waitingForNetworkRecovery = false
+        streamingCache?.setPaused(false)
         if duration > 0, elapsedTime >= duration {
             invalidatePendingObservedSeek()
             player?.seek(to: .zero)
             elapsedTime = 0
             pendingSeekOnReady = 0
-        }
-        if let currentSong,
-           !currentPlaybackIsLocal,
-           downloads.localURL(for: currentSong.id) != nil {
-            loadCurrentSong(resumeAt: elapsedTime)
-            return
         }
         guard let player, player.currentItem != nil,
               player.status != .failed, player.currentItem?.status != .failed else {
@@ -376,6 +526,8 @@ final class PlaybackController: ObservableObject {
 
     func pause() {
         playbackIntent = false
+        waitingForNetworkRecovery = false
+        streamingCache?.setPaused(true)
 #if os(iOS)
         if isAudioSessionInterrupted {
             wasPlayingBeforeInterruption = false
@@ -426,12 +578,15 @@ final class PlaybackController: ObservableObject {
                 return
             }
             self.currentIndex = queue.index(before: queue.endIndex)
+            retryAttempt = 0
+            reconciledCurrentSongID = nil
             loadCurrentSong(resumeAt: 0)
             return
         }
 
         self.currentIndex = queue.index(before: currentIndex)
         retryAttempt = 0
+        reconciledCurrentSongID = nil
         loadCurrentSong(resumeAt: 0)
     }
 
@@ -445,6 +600,7 @@ final class PlaybackController: ObservableObject {
             return
         }
         retryAttempt = 0
+        reconciledCurrentSongID = nil
         loadCurrentSong(resumeAt: 0)
     }
 
@@ -486,6 +642,7 @@ final class PlaybackController: ObservableObject {
 
     private func performSeek(to time: Double, completion: (() -> Void)? = nil) {
         let target = min(max(time, 0), duration)
+        lastTimeSampleSeconds = target
         if let player {
             seekRequestID &+= 1
             let requestID = seekRequestID
@@ -502,8 +659,6 @@ final class PlaybackController: ObservableObject {
                     if finished {
                         self.elapsedTime = target
                     } else if let actual = self.player?.currentTime().seconds, actual.isFinite {
-                        // Cancellation is a completion too: never leave playback gated
-                        // on a seek whose callback has already returned.
                         self.elapsedTime = max(actual, 0)
                     }
                     completion?()
@@ -524,9 +679,10 @@ final class PlaybackController: ObservableObject {
 
     func setVolume(_ value: Double) {
         guard value.isFinite else { return }
-        volume = min(max(value, 0), 1)
+        let clamped = min(max(value, 0), 1)
+        volumeState.value = clamped
         player?.volume = playerGain
-        UserDefaults.standard.set(volume, forKey: DefaultsKey.volume)
+        UserDefaults.standard.set(clamped, forKey: DefaultsKey.volume)
     }
 
     func playNext(_ song: Song) {
@@ -564,6 +720,7 @@ final class PlaybackController: ObservableObject {
         guard let index = queue.firstIndex(where: { $0.id == song.id }) else { return }
         currentIndex = index
         retryAttempt = 0
+        reconciledCurrentSongID = nil
         loadCurrentSong(resumeAt: 0)
     }
 
@@ -635,15 +792,7 @@ final class PlaybackController: ObservableObject {
         artworkTask?.cancel()
         artworkTask = nil
         itemStateCancellable = nil
-
-        if let endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-            self.endObserver = nil
-        }
-        if let failureObserver {
-            NotificationCenter.default.removeObserver(failureObserver)
-            self.failureObserver = nil
-        }
+        removeItemNotificationObservers()
 
         player?.pause()
         player?.replaceCurrentItem(with: nil)
@@ -652,10 +801,10 @@ final class PlaybackController: ObservableObject {
         invalidatePendingObservedSeek()
         currentPlaybackIsLocal = false
         isPreparingPlayerItem = false
+        waitingForNetworkRecovery = false
 #if os(iOS)
+        endTransitionBackgroundTask()
         wasPlayingBeforeInterruption = false
-#endif
-#if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(
             false,
             options: .notifyOthersOnDeactivation
@@ -673,9 +822,12 @@ final class PlaybackController: ObservableObject {
         failure = nil
         retryAttempt = 0
         isRetryScheduled = false
+        reconciledCurrentSongID = nil
+        currentSongScrobbleSubmitted = false
+        currentSongAccumulatedSeconds = 0
+        lastTimeSampleSeconds = nil
         nowPlayingArtwork = nil
         lastNowPlayingSecond = -1
-        lastPersistedPlaybackSecond = -1
         isQueuePresented = false
         UserDefaults.standard.removeObject(forKey: DefaultsKey.state)
         updateRemoteCommandAvailability()
@@ -688,6 +840,8 @@ final class PlaybackController: ObservableObject {
     func retryPlayback() {
         failure = nil
         retryAttempt = 0
+        waitingForNetworkRecovery = false
+        reconciledCurrentSongID = nil
         loadCurrentSong(resumeAt: elapsedTime)
     }
 
@@ -702,6 +856,7 @@ final class PlaybackController: ObservableObject {
         retryTask?.cancel()
         retryTask = nil
         isRetryScheduled = false
+        waitingForNetworkRecovery = false
         invalidatePendingObservedSeek()
         guard let currentIndex, queue.indices.contains(currentIndex) else {
             playbackLogger.error("Playback queue position is invalid")
@@ -712,7 +867,17 @@ final class PlaybackController: ObservableObject {
         if song != queuedSong {
             queue[currentIndex] = song
         }
-        let localURL = downloads.localURL(for: song.id)
+
+        let network = NetworkMonitor.shared.currentSnapshot
+        let quality = settings?.effectiveStreamQuality(for: network) ?? .original
+        let localURL = downloads.playableLocalURL(for: song.id, quality: quality)
+
+#if os(iOS)
+        if shouldPlay && localURL == nil {
+            beginTransitionBackgroundTask()
+        }
+#endif
+
         detachCurrentPlayerItem()
         isPreparingPlayerItem = false
         guard localURL != nil || configurationStore.configuration != nil else {
@@ -720,7 +885,10 @@ final class PlaybackController: ObservableObject {
             playbackIntent = false
             isPlaying = false
             isBuffering = false
-            failure = .unableToPlay
+            failure = PlaybackFailure.from(ServerConfigurationError.invalid)
+#if os(iOS)
+            endTransitionBackgroundTask()
+#endif
             return
         }
 
@@ -731,6 +899,9 @@ final class PlaybackController: ObservableObject {
         duration = song.duration
         pendingSeekOnReady = time
         playbackIntent = shouldPlay
+        currentSongScrobbleSubmitted = false
+        currentSongAccumulatedSeconds = 0
+        lastTimeSampleSeconds = time
 #if os(iOS)
         if shouldPlay, !activateAudioSession() {
             handleAudioActivationFailure()
@@ -740,6 +911,7 @@ final class PlaybackController: ObservableObject {
         let startsImmediately = shouldPlayCurrentItem
         if shouldPlay {
             recordAlbumPlay(song.albumID)
+            sendNowPlayingScrobble(for: song)
         }
         isPlaying = startsImmediately
         isBuffering = startsImmediately && localURL == nil
@@ -762,17 +934,20 @@ final class PlaybackController: ObservableObject {
                 guard let configuration = configurationStore.configuration else {
                     throw ServerConfigurationError.invalid
                 }
-                let url = try await NavidromeClient(configuration: configuration)
-                    .streamURL(for: song.id)
+                let client = NavidromeClient.shared(for: configuration)
+                let url = try await client.streamURL(for: song.id, quality: quality)
                 guard !Task.isCancelled else { return }
-                let cache = try downloads.makeStreamingCache(for: song, url: url)
+                let cache = try downloads.makeStreamingCache(for: song, url: url, quality: quality)
+                if !playbackIntent {
+                    cache.setPaused(true)
+                }
                 streamingCache = cache
                 installPlayerItem(at: url, isLocal: false, asset: cache.asset)
             } catch {
                 guard !Task.isCancelled else { return }
                 isPreparingPlayerItem = false
                 playbackLogger.error("Playback setup failed: \(String(describing: error), privacy: .public)")
-                handlePlaybackFailure()
+                handlePlaybackFailure(error: error)
             }
         }
     }
@@ -781,10 +956,13 @@ final class PlaybackController: ObservableObject {
         currentPlaybackIsLocal = isLocal
         isPreparingPlayerItem = false
         let item = asset.map { AVPlayerItem(asset: $0) } ?? AVPlayerItem(url: url)
-        // A small forward buffer keeps progressive MP4/audio streams responsive.
-        // Zero lets AVFoundation choose a potentially much larger buffer.
         if !isLocal {
-            item.preferredForwardBufferDuration = 1
+#if os(iOS)
+            // Generous forward buffer absorbs cellular jitter while playImmediately(atRate: 1) keeps instant start.
+            item.preferredForwardBufferDuration = 12
+#else
+            item.preferredForwardBufferDuration = 2
+#endif
         }
         if let player, player.status != .failed {
             player.automaticallyWaitsToMinimizeStalling = !isLocal
@@ -797,7 +975,6 @@ final class PlaybackController: ObservableObject {
             observePlayer(player)
         }
         player?.volume = playerGain
-
         observeItem(item)
         if playbackIntent, pendingSeekOnReady <= 0 {
             startPlayer()
@@ -830,16 +1007,20 @@ final class PlaybackController: ObservableObject {
             }
     }
 
+    private func removeItemNotificationObservers() {
+        [endObserver, failureObserver, stallObserver, accessLogObserver, errorLogObserver]
+            .compactMap { $0 }
+            .forEach(NotificationCenter.default.removeObserver)
+        endObserver = nil
+        failureObserver = nil
+        stallObserver = nil
+        accessLogObserver = nil
+        errorLogObserver = nil
+    }
+
     private func detachCurrentPlayerItem() {
         itemStateCancellable = nil
-        if let endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-            self.endObserver = nil
-        }
-        if let failureObserver {
-            NotificationCenter.default.removeObserver(failureObserver)
-            self.failureObserver = nil
-        }
+        removeItemNotificationObservers()
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         streamingCache?.releasePlayback()
@@ -859,24 +1040,24 @@ final class PlaybackController: ObservableObject {
     }
 
     private func observeItem(_ item: AVPlayerItem) {
-        if let endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-        }
-        if let failureObserver {
-            NotificationCenter.default.removeObserver(failureObserver)
-        }
+        removeItemNotificationObservers()
 
         endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
             object: item,
             queue: .main
         ) { [weak self, weak item] _ in
             Task { @MainActor [weak self, weak item] in
                 guard let self, let item, player?.currentItem === item else { return }
+                if let song = currentSong, !currentSongScrobbleSubmitted {
+                    submitScrobble(for: song)
+                }
                 if repeatMode == .one {
                     invalidatePendingObservedSeek()
                     player?.seek(to: .zero)
                     elapsedTime = 0
+                    currentSongScrobbleSubmitted = false
+                    currentSongAccumulatedSeconds = 0
                     startPlayer()
                 } else if canGoNext {
                     playNext()
@@ -888,13 +1069,71 @@ final class PlaybackController: ObservableObject {
         }
 
         failureObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemFailedToPlayToEndTime,
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self, weak item] notification in
+            let itemError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, player?.currentItem === item else { return }
+                let resolvedError = itemError ?? item.error
+                playbackLogger.error(
+                    "AVPlayerItem failed to play to end: \(String(describing: resolvedError), privacy: .public)"
+                )
+                handlePlaybackFailure(error: resolvedError)
+            }
+        }
+
+        stallObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.playbackStalledNotification,
             object: item,
             queue: .main
         ) { [weak self, weak item] _ in
             Task { @MainActor [weak self, weak item] in
                 guard let self, let item, player?.currentItem === item else { return }
-                handlePlaybackFailure()
+                playbackLogger.warning("AVPlayerItem playback stalled at \(self.elapsedTime, privacy: .public)s")
+            }
+        }
+
+        errorLogObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.newErrorLogEntryNotification,
+            object: item,
+            queue: .main
+        ) { [weak item] _ in
+            guard let item else { return }
+            if #available(macOS 27.0, iOS 27.0, *) {
+                item.fetchErrorLog { log in
+                    if let event = log?.events.last {
+                        playbackLogger.error(
+                            "AVPlayerItem errorLog: domain=\(event.errorDomain, privacy: .public) code=\(event.errorStatusCode) comment=\(event.errorComment ?? "", privacy: .public)"
+                        )
+                    }
+                }
+            } else if let event = item.errorLog()?.events.last {
+                playbackLogger.error(
+                    "AVPlayerItem errorLog: domain=\(event.errorDomain, privacy: .public) code=\(event.errorStatusCode) comment=\(event.errorComment ?? "", privacy: .public)"
+                )
+            }
+        }
+
+        accessLogObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.newAccessLogEntryNotification,
+            object: item,
+            queue: .main
+        ) { [weak item] _ in
+            guard let item else { return }
+            if #available(macOS 27.0, iOS 27.0, *) {
+                item.fetchAccessLog { log in
+                    if let event = log?.events.last, event.numberOfStalls > 0 {
+                        playbackLogger.info(
+                            "AVPlayerItem accessLog: stalls=\(event.numberOfStalls) observedBitrate=\(event.observedBitrate, privacy: .public)"
+                        )
+                    }
+                }
+            } else if let event = item.accessLog()?.events.last, event.numberOfStalls > 0 {
+                playbackLogger.info(
+                    "AVPlayerItem accessLog: stalls=\(event.numberOfStalls) observedBitrate=\(event.observedBitrate, privacy: .public)"
+                )
             }
         }
 
@@ -907,7 +1146,11 @@ final class PlaybackController: ObservableObject {
                     case .readyToPlay:
                         handleItemReady(item)
                     case .failed:
-                        handlePlaybackFailure()
+                        let itemError = item.error
+                        playbackLogger.error(
+                            "AVPlayerItem status failed: \(String(describing: itemError), privacy: .public)"
+                        )
+                        handlePlaybackFailure(error: itemError)
                     case .unknown:
                         break
                     @unknown default:
@@ -934,6 +1177,9 @@ final class PlaybackController: ObservableObject {
                         let latency = requestedAt.duration(to: .now)
                         playbackLogger.info("Playback advanced after \(String(describing: latency), privacy: .public) from \(self.currentPlaybackIsLocal ? "local storage" : "the server")")
                         playbackRequestedAt = nil
+#if os(iOS)
+                        endTransitionBackgroundTask()
+#endif
                     }
                     if let pendingObservedSeek {
                         let reachedTarget = abs(seconds - pendingObservedSeek.target) < 1
@@ -942,6 +1188,21 @@ final class PlaybackController: ObservableObject {
                         }
                     } else {
                         elapsedTime = max(seconds, 0)
+                    }
+
+                    // Track cumulative played time for Subsonic scrobbling (≥50% or ≥240s).
+                    if isPlaying, let last = lastTimeSampleSeconds {
+                        let delta = seconds - last
+                        if delta > 0 && delta < 2.0 {
+                            currentSongAccumulatedSeconds += delta
+                        }
+                    }
+                    lastTimeSampleSeconds = seconds
+                    if let song = currentSong,
+                       !currentSongScrobbleSubmitted,
+                       duration > 0,
+                       (currentSongAccumulatedSeconds >= min(240, duration * 0.5)) {
+                        submitScrobble(for: song)
                     }
                 }
 
@@ -955,12 +1216,6 @@ final class PlaybackController: ObservableObject {
                 if nowPlayingSecond != lastNowPlayingSecond, nowPlayingSecond.isMultiple(of: 2) {
                     lastNowPlayingSecond = nowPlayingSecond
                     updateNowPlayingInfo()
-                }
-
-                let persistedSecond = Int(seconds / 5)
-                if persistedSecond != lastPersistedPlaybackSecond {
-                    lastPersistedPlaybackSecond = persistedSecond
-                    persistPlaybackState()
                 }
             }
         }
@@ -976,6 +1231,10 @@ final class PlaybackController: ObservableObject {
         pendingSeekOnReady = 0
         isBuffering = false
         retryAttempt = 0
+        waitingForNetworkRecovery = false
+#if os(iOS)
+        endTransitionBackgroundTask()
+#endif
         if resumeTime > 0 {
             performSeek(to: resumeTime) { [weak self, weak item] in
                 guard let self, let item,
@@ -1002,6 +1261,9 @@ final class PlaybackController: ObservableObject {
             isBuffering = shouldPlayCurrentItem && !currentPlaybackIsLocal
         case .playing:
             isBuffering = false
+#if os(iOS)
+            endTransitionBackgroundTask()
+#endif
             if shouldPlayCurrentItem {
                 isPlaying = true
             } else {
@@ -1013,23 +1275,66 @@ final class PlaybackController: ObservableObject {
         }
     }
 
-    private func handlePlaybackFailure() {
+    private func handlePlaybackFailure(error: Error? = nil) {
         isBuffering = false
+#if os(iOS)
+        endTransitionBackgroundTask()
+#endif
         guard !isRetryScheduled else { return }
-        guard retryAttempt < 1 else {
-            playbackIntent = false
-            isPlaying = false
-            failure = .unableToPlay
-            updateNowPlayingInfo()
+
+        // 1. Self-heal stale song IDs (Navidrome Subsonic error 70) by refreshing album tracks once.
+        if let navError = Self.extractNavidromeError(from: error),
+           navError.isNotFound,
+           let song = currentSong,
+           reconciledCurrentSongID != song.id {
+            reconciledCurrentSongID = song.id
+            isRetryScheduled = true
+            let resumeTime = elapsedTime
+            retryTask = Task { [weak self] in
+                guard let self else { return }
+                let reconciled = await songReconciler?(song)
+                guard !Task.isCancelled else { return }
+                retryTask = nil
+                isRetryScheduled = false
+                if let reconciled, reconciled.id != song.id, let idx = currentIndex, queue.indices.contains(idx) {
+                    queue[idx] = reconciled
+                    playbackLogger.info("Reconciled stale playback song ID \(song.id, privacy: .public) -> \(reconciled.id, privacy: .public)")
+                    loadCurrentSong(resumeAt: resumeTime, shouldPlay: playbackIntent)
+                } else {
+                    failPlaybackPermanently(error: navError)
+                }
+            }
             return
         }
 
+        // 2. Fail fast on authentication / permission errors.
+        if let navError = Self.extractNavidromeError(from: error),
+           navError.isAuthenticationFailure {
+            failPlaybackPermanently(error: navError)
+            return
+        }
+
+        // 3. If offline, preserve `playbackIntent` and auto-resume when NetworkMonitor reconnects.
+        if !NetworkMonitor.shared.currentSnapshot.isConnected && !currentPlaybackIsLocal {
+            waitingForNetworkRecovery = true
+            isBuffering = playbackIntent
+            playbackLogger.info("Network offline; deferring playback recovery until connectivity returns")
+            return
+        }
+
+        // 4. Bounded exponential backoff retries for transient transport failures.
+        guard retryAttempt < Self.maxPlaybackRetries else {
+            failPlaybackPermanently(error: error)
+            return
+        }
+
+        let delay = Self.retryBackoffSeconds[min(retryAttempt, Self.retryBackoffSeconds.count - 1)]
         retryAttempt += 1
         isRetryScheduled = true
         let resumeTime = elapsedTime
-        playbackLogger.info("Retrying playback after a failure")
+        playbackLogger.info("Retrying playback (attempt \(self.retryAttempt)/\(Self.maxPlaybackRetries)) in \(delay, privacy: .public)s")
         retryTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
             guard let self else { return }
             retryTask = nil
@@ -1038,7 +1343,129 @@ final class PlaybackController: ObservableObject {
         }
     }
 
+    private func failPlaybackPermanently(error: Error?) {
+        playbackIntent = false
+        isPlaying = false
+        isBuffering = false
+        waitingForNetworkRecovery = false
+        failure = PlaybackFailure.from(error)
+        updateNowPlayingInfo()
+    }
+
+    private static func extractNavidromeError(from error: Error?) -> NavidromeError? {
+        if let navError = error as? NavidromeError { return navError }
+        if let nsError = error as NSError?,
+           let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return extractNavidromeError(from: underlying)
+        }
+        return nil
+    }
+
+    private func observeNetworkRecovery() {
+        networkCancellable = NetworkMonitor.shared.$isConnected
+            .combineLatest(NetworkMonitor.shared.$pathGeneration)
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] isConnected, _ in
+                guard let self, isConnected, !NetworkMonitor.shared.isSystemAsleep else { return }
+                self.flushPendingScrobbles()
+                if self.waitingForNetworkRecovery, self.playbackIntent, self.currentSong != nil {
+                    self.waitingForNetworkRecovery = false
+                    self.retryAttempt = 0
+                    self.loadCurrentSong(resumeAt: self.elapsedTime, shouldPlay: true)
+                }
+            }
+    }
+
+    // MARK: - Subsonic Scrobbling (`scrobble.view`)
+
+    private func sendNowPlayingScrobble(for song: Song) {
+        guard let configuration = configurationStore.configuration,
+              NetworkMonitor.shared.currentSnapshot.isConnected else { return }
+        Task {
+            try? await NavidromeClient.shared(for: configuration)
+                .scrobble(songID: song.id, submission: false)
+        }
+    }
+
+    private func submitScrobble(for song: Song) {
+        currentSongScrobbleSubmitted = true
+        let entry = PendingScrobble(songID: song.id, timestamp: .now)
+        pendingScrobbles.append(entry)
+        if pendingScrobbles.count > 200 {
+            pendingScrobbles.removeFirst(pendingScrobbles.count - 200)
+        }
+        persistPendingScrobbles()
+        flushPendingScrobbles()
+    }
+
+    private func flushPendingScrobbles() {
+        guard !pendingScrobbles.isEmpty,
+              let configuration = configurationStore.configuration,
+              NetworkMonitor.shared.currentSnapshot.isConnected else { return }
+
+        let batch = pendingScrobbles
+        Task { [weak self] in
+            let client = NavidromeClient.shared(for: configuration)
+            var delivered = Set<Int>()
+            for (index, item) in batch.enumerated() {
+                do {
+                    try await client.scrobble(
+                        songID: item.songID,
+                        submission: true,
+                        time: item.timestamp
+                    )
+                    delivered.insert(index)
+                } catch {
+                    if let navError = error as? NavidromeError, navError.isNotFound {
+                        delivered.insert(index) // Drop stale deleted IDs
+                    } else {
+                        break // Stop batch on transport/auth error; retry later
+                    }
+                }
+            }
+            guard let self, !delivered.isEmpty else { return }
+            let remaining = batch.enumerated().compactMap { delivered.contains($0.offset) ? nil : $0.element }
+            let newlyAdded = self.pendingScrobbles.dropFirst(min(batch.count, self.pendingScrobbles.count))
+            self.pendingScrobbles = remaining + newlyAdded
+            self.persistPendingScrobbles()
+        }
+    }
+
+    private func restorePendingScrobbles(from defaults: UserDefaults) {
+        guard let data = defaults.data(forKey: DefaultsKey.pendingScrobbles),
+              let decoded = try? JSONDecoder().decode([PendingScrobble].self, from: data) else {
+            return
+        }
+        pendingScrobbles = decoded
+    }
+
+    private func persistPendingScrobbles() {
+        if pendingScrobbles.isEmpty {
+            UserDefaults.standard.removeObject(forKey: DefaultsKey.pendingScrobbles)
+            return
+        }
+        if let data = try? JSONEncoder().encode(pendingScrobbles) {
+            UserDefaults.standard.set(data, forKey: DefaultsKey.pendingScrobbles)
+        }
+    }
+
 #if os(iOS)
+    private func beginTransitionBackgroundTask() {
+        guard transitionBackgroundTaskID == .invalid else { return }
+        transitionBackgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "YoruneTrackTransition") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.endTransitionBackgroundTask()
+            }
+        }
+    }
+
+    private func endTransitionBackgroundTask() {
+        guard transitionBackgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(transitionBackgroundTaskID)
+        transitionBackgroundTaskID = .invalid
+    }
+
     private func configureAudioSession() {
         configureAudioSessionCategory()
         let session = AVAudioSession.sharedInstance()
@@ -1107,6 +1534,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private func handleAudioActivationFailure() {
+        endTransitionBackgroundTask()
         player?.pause()
         playbackIntent = false
         isPlaying = false
@@ -1117,8 +1545,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private func handleMediaServicesReset() {
-        // AVFoundation objects from the old media service must not be reused.
-        // Wait for a user Play before activating the newly configured session.
+        endTransitionBackgroundTask()
         playbackIntent = false
         isAudioSessionInterrupted = false
         wasPlayingBeforeInterruption = false
@@ -1147,13 +1574,12 @@ final class PlaybackController: ObservableObject {
             }
             isAudioSessionInterrupted = true
             playbackIntent = false
+            streamingCache?.setPaused(true)
             player?.pause()
             isPlaying = false
             isBuffering = false
             updateNowPlayingInfo()
         case .ended:
-            // An explicit Play may already have reactivated the session. A late end
-            // notification must not undo that newer user request.
             guard isAudioSessionInterrupted else { return }
             let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
@@ -1169,6 +1595,7 @@ final class PlaybackController: ObservableObject {
                 return
             }
             playbackIntent = true
+            streamingCache?.setPaused(false)
             startPlayer()
             isPlaying = true
             updateNowPlayingInfo()
@@ -1187,21 +1614,19 @@ final class PlaybackController: ObservableObject {
 
     private func loadNowPlayingArtwork(for song: Song) {
         artworkTask?.cancel()
-        guard let artworkURL = song.artworkURL else {
+        guard let reference = song.artworkReference else {
             nowPlayingArtwork = nil
             return
         }
-        if let data = ArtworkCache.shared.cachedData(for: artworkURL),
-           let image = NowPlayingImage(data: data) {
+        if let image = ArtworkCache.shared.cachedImage(for: reference, tier: .hero) {
             nowPlayingArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             return
         }
 
         nowPlayingArtwork = nil
         artworkTask = Task { [weak self] in
-            guard let data = await ArtworkCache.shared.data(for: artworkURL),
+            guard let image = await ArtworkCache.shared.image(for: reference, tier: .hero),
                   !Task.isCancelled,
-                  let image = NowPlayingImage(data: data),
                   let self,
                   currentSong?.id == song.id else { return }
             nowPlayingArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
@@ -1212,7 +1637,6 @@ final class PlaybackController: ObservableObject {
     private func recordAlbumPlay(_ albumID: String) {
         guard !albumID.isEmpty else { return }
         recentAlbumPlays[albumID] = .now
-        // 只保留最近 500 张，避免无限增长。
         if recentAlbumPlays.count > 500 {
             let sorted = recentAlbumPlays.sorted { $0.value > $1.value }
             recentAlbumPlays = Dictionary(uniqueKeysWithValues: sorted.prefix(500).map { ($0.key, $0.value) })
@@ -1246,7 +1670,6 @@ final class PlaybackController: ObservableObject {
         playbackIntent = false
         isPlaying = false
         isBuffering = false
-        lastPersistedPlaybackSecond = Int(elapsedTime / 5)
     }
 
     private func persistPlaybackState() {

@@ -5,7 +5,7 @@ struct AlbumCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            AlbumArtworkView(url: album.artworkURL, cornerRadius: 7)
+            AlbumArtworkView(reference: album.artworkReference, tier: .card, cornerRadius: 7)
                 .aspectRatio(1, contentMode: .fit)
 
             VStack(alignment: .leading, spacing: 2) {

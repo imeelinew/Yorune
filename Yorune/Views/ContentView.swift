@@ -120,7 +120,7 @@ private struct LibraryDetailView: View {
                 // 详情页唯一的封面晕染背景（原先详情视图内部还叠了一层完全相同
                 // 的模糊背景，被遮挡却仍然每帧参与渲染）。
                 AlbumDetailBackground(
-                    url: selectedAlbum.artworkURL,
+                    reference: selectedAlbum.artworkReference,
                     maxHeight: 480,
                     lightOpacity: 0.24,
                     darkOpacity: 0.42
@@ -182,6 +182,10 @@ private struct LibraryDetailView: View {
             Button("OK", role: .cancel) {
                 playback.dismissFailure()
             }
+        } message: {
+            if let message = playback.failure?.message, !message.isEmpty {
+                Text(verbatim: message)
+            }
         }
         .alert("Unable to Download", isPresented: downloadFailurePresented) {
             Button("OK", role: .cancel) {
@@ -199,6 +203,7 @@ private struct LibraryDetailView: View {
             library: library,
             downloads: downloads,
             playback: playback,
+            isVisible: selectedAlbum == nil,
             openSettings: openSettings,
             searchText: $searchText,
             openAlbum: { selectedAlbum = $0 }
@@ -217,7 +222,8 @@ private struct LibraryDetailView: View {
                 id: song.albumID,
                 title: song.albumTitle,
                 artist: song.artist,
-                artworkURL: song.artworkURL,
+                coverArtID: song.coverArtID,
+                localArtworkURL: song.localArtworkURL,
                 lastPlayed: nil
             )
         selectedAlbum = resolvedAlbum
@@ -743,7 +749,7 @@ private struct QueueSongRow: View {
     var body: some View {
         Button(action: play) {
             HStack(spacing: 10) {
-                AlbumArtworkView(url: song.artworkURL, cornerRadius: 5)
+                AlbumArtworkView(reference: song.artworkReference, tier: .thumbnail, cornerRadius: 5)
                     .frame(width: 36, height: 36)
 
                 VStack(alignment: .leading, spacing: 2) {

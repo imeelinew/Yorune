@@ -15,6 +15,7 @@ struct IOSAlbumDetailView: View {
 
     @State private var state: LoadState
     @State private var isRemoveConfirmationPresented = false
+    @State private var reloadTrigger = 0
 
     init(
         album: Album,
@@ -46,7 +47,7 @@ struct IOSAlbumDetailView: View {
                     Label("Unable to Load Album", systemImage: "exclamationmark.triangle")
                 } actions: {
                     Button("Retry") {
-                        Task { await load() }
+                        reloadTrigger += 1
                     }
                 }
             }
@@ -54,7 +55,7 @@ struct IOSAlbumDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             AlbumDetailBackground(
-                url: album.artworkURL,
+                reference: album.artworkReference,
                 maxHeight: 560,
                 lightOpacity: 0.45,
                 darkOpacity: 0.5
@@ -62,7 +63,7 @@ struct IOSAlbumDetailView: View {
             .ignoresSafeArea()
         }
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
-        .task(id: album.id) {
+        .task(id: "\(album.id)-\(reloadTrigger)") {
             await load()
         }
     }
@@ -89,7 +90,7 @@ struct IOSAlbumDetailView: View {
 
     private func header(_ songs: [Song]) -> some View {
         VStack(spacing: 0) {
-            AlbumArtworkView(url: album.artworkURL, cornerRadius: 8)
+            AlbumArtworkView(reference: album.artworkReference, tier: .hero, cornerRadius: 8)
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: 280)
                 .padding(.horizontal, 44)
@@ -302,9 +303,13 @@ struct IOSAlbumDetailView: View {
         }
         do {
             let songs = try await loadSongs(album)
+            guard !Task.isCancelled else { return }
             downloads.remember(songs)
             state = .loaded(songs)
         } catch {
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                return
+            }
             if case .loaded = state { return }
             state = .failed
         }

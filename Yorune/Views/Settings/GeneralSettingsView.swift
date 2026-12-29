@@ -22,15 +22,22 @@ struct GeneralSettingsView: View {
                     .toggleStyle(.checkbox)
             }
 
-            PreferencesRow(label: "Updates", alignment: .firstTextBaseline) {
-                Toggle(
-                    "Automatically Check for Updates",
-                    isOn: Binding(
-                        get: { updateService.automaticallyChecksForUpdates },
-                        set: { updateService.setAutomaticallyChecksForUpdates($0) }
+            PreferencesRow(label: "Updates", alignment: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(
+                        "Automatically Check for Updates",
+                        isOn: Binding(
+                            get: { updateService.automaticallyChecksForUpdates },
+                            set: { updateService.setAutomaticallyChecksForUpdates($0) }
+                        )
                     )
-                )
-                .toggleStyle(.checkbox)
+                    .toggleStyle(.checkbox)
+
+                    Button("Check for Updates…") {
+                        updateService.checkForUpdates()
+                    }
+                    .disabled(!updateService.canCheckForUpdates)
+                }
             }
         }
         .onAppear {

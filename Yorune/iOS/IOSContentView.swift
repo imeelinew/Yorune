@@ -39,6 +39,10 @@ struct IOSContentView: View {
             Button("OK", role: .cancel) {
                 appModel.playback.dismissFailure()
             }
+        } message: {
+            if let message = appModel.playback.failure?.message, !message.isEmpty {
+                Text(verbatim: message)
+            }
         }
         .alert("Unable to Download", isPresented: downloadFailurePresented) {
             Button("OK", role: .cancel) {
@@ -92,6 +96,7 @@ struct IOSContentView: View {
                     settings: appModel.settings,
                     configurationStore: appModel.configurationStore,
                     library: appModel.library,
+                    downloads: appModel.downloads,
                     playback: appModel.playback
                 )
             }
@@ -140,6 +145,7 @@ struct IOSContentView: View {
                         settings: appModel.settings,
                         configurationStore: appModel.configurationStore,
                         library: appModel.library,
+                        downloads: appModel.downloads,
                         playback: appModel.playback
                     )
                 }

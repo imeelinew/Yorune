@@ -37,9 +37,9 @@ enum SettingsTab: Int, CaseIterable, Hashable, Identifiable {
 
     var preferredPaneHeight: CGFloat {
         switch self {
-        case .general: 240
+        case .general: 270
         case .appearance: 150
-        case .server: 250
+        case .server: 380
         case .about: 300
         }
     }

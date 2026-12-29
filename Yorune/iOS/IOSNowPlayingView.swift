@@ -28,7 +28,7 @@ struct IOSNowPlayingView: View {
         .tint(.white)
         .presentationDragIndicator(.visible)
         .presentationBackground {
-            IOSNowPlayingBackground(url: playback.currentSong?.artworkURL)
+            IOSNowPlayingBackground(reference: playback.currentSong?.artworkReference)
         }
     }
 
@@ -112,7 +112,8 @@ struct IOSNowPlayingView: View {
                     )
 
                 AlbumArtworkView(
-                    url: playback.currentSong?.artworkURL,
+                    reference: playback.currentSong?.artworkReference,
+                    tier: .hero,
                     cornerRadius: isQueueVisible ? 6 : 8
                 )
                 .frame(width: currentArtworkSide, height: currentArtworkSide)
@@ -332,7 +333,7 @@ private struct IOSNowPlayingQueueRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                AlbumArtworkView(url: song.artworkURL, cornerRadius: 5)
+                AlbumArtworkView(reference: song.artworkReference, tier: .thumbnail, cornerRadius: 5)
                     .frame(width: 48, height: 48)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.title)
@@ -387,14 +388,14 @@ private struct IOSQueueRowButtonStyle: ButtonStyle {
 }
 
 private struct IOSNowPlayingBackground: View {
-    let url: URL?
+    let reference: ArtworkReference?
 
     var body: some View {
         ZStack {
             Color(red: 0.12, green: 0.12, blue: 0.14)
 
             GeometryReader { geometry in
-                AlbumArtworkView(url: url, cornerRadius: 0)
+                AlbumArtworkView(reference: reference, tier: .blurBackground, cornerRadius: 0)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .scaleEffect(1.6)
                     .blur(radius: 80)
@@ -646,7 +647,7 @@ private struct IOSQueueRow: View {
     var body: some View {
         Button(action: action) {
             HStack {
-                AlbumArtworkView(url: song.artworkURL, cornerRadius: 4)
+                AlbumArtworkView(reference: song.artworkReference, tier: .thumbnail, cornerRadius: 4)
                     .frame(width: 40, height: 40)
                 VStack(alignment: .leading) {
                     Text(song.title)

@@ -8,6 +8,7 @@ final class YoruneSettingsWindowController {
     private let settings: AppSettings
     private let configurationStore: ServerConfigurationStore
     private let library: AlbumLibraryStore
+    private let downloads: DownloadStore
     private let playback: PlaybackController
     private let updateService: UpdateService
 
@@ -19,12 +20,14 @@ final class YoruneSettingsWindowController {
         settings: AppSettings,
         configurationStore: ServerConfigurationStore,
         library: AlbumLibraryStore,
+        downloads: DownloadStore,
         playback: PlaybackController,
         updateService: UpdateService
     ) {
         self.settings = settings
         self.configurationStore = configurationStore
         self.library = library
+        self.downloads = downloads
         self.playback = playback
         self.updateService = updateService
 
@@ -89,6 +92,7 @@ final class YoruneSettingsWindowController {
                     ServerSettingsView(
                         configurationStore: configurationStore,
                         library: library,
+                        downloads: downloads,
                         playback: playback
                     )
                 case .about:

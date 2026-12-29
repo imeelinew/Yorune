@@ -5,6 +5,7 @@ struct AlbumGridView: View {
     @ObservedObject var library: AlbumLibraryStore
     @ObservedObject var downloads: DownloadStore
     @ObservedObject var playback: PlaybackController
+    var isVisible = true
     let openSettings: () -> Void
 
     @Binding var searchText: String
@@ -60,7 +61,7 @@ struct AlbumGridView: View {
             }
             .background {
                 TrackpadPullObserver(
-                    isEnabled: canRefresh,
+                    isEnabled: canRefresh && isVisible,
                     isAtTop: isAtTop,
                     distance: $pullDistance,
                     refresh: refresh
@@ -263,6 +264,7 @@ struct AlbumDetailView: View {
     let isOfflineLibrary: Bool
 
     @State private var state: LoadState
+    @State private var reloadTrigger = 0
 
     init(
         album: Album,
@@ -282,7 +284,7 @@ struct AlbumDetailView: View {
 
     var body: some View {
         trackContent
-            .task(id: album.id) {
+            .task(id: "\(album.id)-\(reloadTrigger)") {
                 await loadSongs()
             }
     }
@@ -322,9 +324,7 @@ struct AlbumDetailView: View {
                 Text("Unable to Load Album")
                     .font(.title3)
                 Button("Retry") {
-                    Task {
-                        await loadSongs()
-                    }
+                    reloadTrigger += 1
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -391,7 +391,7 @@ struct AlbumDetailView: View {
     private func albumHeader(_ songs: [Song]) -> some View {
         let artist = albumArtist(songs)
         return HStack(alignment: .bottom, spacing: 26) {
-            AlbumArtworkView(url: album.artworkURL, cornerRadius: 8)
+            AlbumArtworkView(reference: album.artworkReference, tier: .hero, cornerRadius: 8)
                 .frame(width: 204, height: 204)
 
             VStack(alignment: .leading, spacing: 6) {
@@ -559,9 +559,13 @@ struct AlbumDetailView: View {
 
         do {
             let songs = try await songLoader(album)
+            guard !Task.isCancelled else { return }
             downloads.remember(songs)
             state = .loaded(songs)
         } catch {
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                return
+            }
             if case .loaded = state { return }
             state = .failed
         }

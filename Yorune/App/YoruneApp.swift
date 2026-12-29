@@ -2,16 +2,14 @@ import SwiftUI
 
 @main
 struct YoruneApp: App {
-    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var appModel = AppModel()
 
     var body: some Scene {
-        WindowGroup {
+        Window("Yorune", id: "main") {
             ContentView()
                 .environmentObject(appModel)
                 .environment(\.locale, appModel.settings.language.locale)
-                .task(id: scenePhase) {
-                    guard scenePhase == .active else { return }
+                .task {
                     await appModel.library.runAutomaticSync()
                 }
         }
@@ -29,6 +27,14 @@ struct YoruneApp: App {
                     appModel.showSettings()
                 }
                 .keyboardShortcut(",", modifiers: .command)
+            }
+
+            CommandGroup(after: .toolbar) {
+                Button("Sync Library") {
+                    Task { await appModel.library.reload() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(appModel.library.isSyncing || appModel.library.state == .needsConfiguration)
             }
 
             CommandMenu("Playback") {
