@@ -243,6 +243,9 @@
         }
       }
     },
+    "Artwork Cache" : {
+
+    },
     "Automatically Check for Updates" : {
       "localizations" : {
         "zh-Hans" : {
@@ -275,6 +278,9 @@
         }
       }
     },
+    "Cellular Quality" : {
+
+    },
     "Check for Updates…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -292,6 +298,7 @@
       }
     },
     "Check Local Network access for Yorune in iOS Settings, then verify Surge and the server address." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -308,6 +315,7 @@
       }
     },
     "Check the server address and port, then verify Surge is connected." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -322,6 +330,9 @@
           }
         }
       }
+    },
+    "Check your internet connection and try again." : {
+
     },
     "Chinese" : {
       "extractionState" : "stale",
@@ -356,6 +367,9 @@
         }
       }
     },
+    "Clear Artwork Cache" : {
+
+    },
     "Clear Queue" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -372,6 +386,9 @@
           }
         }
       }
+    },
+    "Clear Stream Cache" : {
+
     },
     "Connect a Server" : {
       "localizations" : {
@@ -486,6 +503,9 @@
         }
       }
     },
+    "Download Over Cellular" : {
+
+    },
     "Downloaded" : {
       "localizations" : {
         "zh-Hans" : {
@@ -517,6 +537,9 @@
           }
         }
       }
+    },
+    "Downloads" : {
+
     },
     "Edit" : {
       "extractionState" : "stale",
@@ -567,6 +590,9 @@
           }
         }
       }
+    },
+    "Fallback URL (Optional)" : {
+
     },
     "Follow System" : {
       "extractionState" : "stale",
@@ -650,6 +676,7 @@
       }
     },
     "iOS blocked the insecure server connection." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -729,6 +756,9 @@
           }
         }
       }
+    },
+    "Local storage error: %@" : {
+
     },
     "More" : {
       "extractionState" : "stale",
@@ -971,6 +1001,9 @@
         }
       }
     },
+    "Original" : {
+
+    },
     "Password" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1198,6 +1231,9 @@
         }
       }
     },
+    "Refresh your library to sync updated tracks from Navidrome." : {
+
+    },
     "Release to Refresh" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1406,6 +1442,15 @@
         }
       }
     },
+    "Storage" : {
+
+    },
+    "Stream Cache" : {
+
+    },
+    "Streaming & Downloads" : {
+
+    },
     "Sync Library" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1438,6 +1483,9 @@
         }
       }
     },
+    "Test Connection" : {
+
+    },
     "The connection timed out." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1454,6 +1502,9 @@
         }
       }
     },
+    "The insecure HTTP server connection was blocked." : {
+
+    },
     "The network request failed." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1469,6 +1520,9 @@
           }
         }
       }
+    },
+    "The requested item was no longer found on the server." : {
+
     },
     "The server address is invalid." : {
       "localizations" : {
@@ -1517,6 +1571,12 @@
           }
         }
       }
+    },
+    "The server's TLS certificate could not be verified." : {
+
+    },
+    "This account does not have permission for that action." : {
+
     },
     "Unable to Download" : {
       "localizations" : {
@@ -1582,6 +1642,9 @@
         }
       }
     },
+    "Unable to save server credentials securely." : {
+
+    },
     "Unknown connection error." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1597,6 +1660,9 @@
           }
         }
       }
+    },
+    "Unlock the device and try saving again." : {
+
     },
     "Up Next" : {
       "localizations" : {
@@ -1630,6 +1696,9 @@
         }
       }
     },
+    "Use an https:// address for remote servers, or connect on a local network." : {
+
+    },
     "Username" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1645,6 +1714,12 @@
           }
         }
       }
+    },
+    "Verify the server address and port, then check your network connection." : {
+
+    },
+    "Verify the server address, network/VPN connection, and Local Network permission in Settings." : {
+
     },
     "Version" : {
       "localizations" : {
@@ -1677,6 +1752,9 @@
           }
         }
       }
+    },
+    "Wi-Fi Quality" : {
+
     },
     "Yorune" : {
 
